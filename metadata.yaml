@@ -1,0 +1,6 @@
+name: astrbot_plugin_imgsearch
+display_name: 以图搜图
+description: 多引擎以图搜图插件：关键词选引擎流程与 LLM 工具，引擎可插拔，结构化结果。
+version: 0.1.0
+author: hans2332
+repo: https://github.com/hans2332/astrbot_plugin_imgsearch
