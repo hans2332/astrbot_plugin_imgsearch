@@ -53,12 +53,12 @@
 
 ## 阶段 4　第二梯队引擎
 
-- [ ] **4.1　TinEye。** 接入图片搜索并解析首条匹配。[官网](https://tineye.com/)
-- [ ] **4.2　Yandex Images。** 接入图片提交和结果页流程。[官网](https://yandex.com/images)
-- [ ] **4.3　Google Lens。** 接入图片搜索，支持单独配置 Google Cookie。[官网](https://lens.google.com/)
-- [ ] **4.4　百度识图。** 接入图片提交和结果解析。[官网](https://graph.baidu.com/)
-- [ ] **4.5　搜狗图片。** 接入图片提交和结果解析。[官网](https://pic.sogou.com/)
-- [ ] **4.6　360 识图。** 接入图片提交和结果解析。[官网](https://st.so.com/)
+- [x] **4.1　TinEye。** 接入图片搜索并解析首条匹配。[官网](https://tineye.com/)
+- [x] **4.2　Yandex Images。** 接入图片提交和结果页流程。[官网](https://yandex.com/images)
+- [x] **4.3　Google Lens。** 接入图片搜索，支持单独配置 Google Cookie。[官网](https://lens.google.com/)
+- [x] **4.4　百度识图。** 接入图片提交和结果解析。[官网](https://graph.baidu.com/)
+- [x] **4.5　搜狗图片。** 接入图片提交和结果解析。[官网](https://pic.sogou.com/)
+- [x] **4.6　360 识图。** 接入图片提交和结果解析。[官网](https://st.so.com/)
 
 **交付物**　六个已注册客户端及各自的离线响应样本。
 

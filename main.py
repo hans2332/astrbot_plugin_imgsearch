@@ -11,10 +11,16 @@ from astrbot.core.star.star import star_map
 
 from .imgsearch.clients.animetrace import AnimeTrace
 from .imgsearch.clients.ascii2d import Ascii2D
+from .imgsearch.clients.baidu import BaiduImages
 from .imgsearch.clients.ehentai import EHentai
+from .imgsearch.clients.google_lens import GoogleLens
 from .imgsearch.clients.iqdb import IQDB
 from .imgsearch.clients.saucenao import SauceNAO
+from .imgsearch.clients.so360 import So360Images
+from .imgsearch.clients.sogou import SogouImages
+from .imgsearch.clients.tineye import TinEye
 from .imgsearch.clients.tracemoe import TraceMoe
+from .imgsearch.clients.yandex import YandexImages
 from .imgsearch.delivery import send_results
 from .imgsearch.engines import Engine, EngineRegistry, normalize, search_engines
 from .imgsearch.images import (
@@ -51,6 +57,12 @@ class ImgSearchPlugin(Star):
         self.engines.register(IQDB)
         self.engines.register(AnimeTrace)
         self.engines.register(EHentai)
+        self.engines.register(TinEye)
+        self.engines.register(YandexImages)
+        self.engines.register(GoogleLens)
+        self.engines.register(BaiduImages)
+        self.engines.register(SogouImages)
+        self.engines.register(So360Images)
         self.sessions = PendingSessions()
 
     async def terminate(self):

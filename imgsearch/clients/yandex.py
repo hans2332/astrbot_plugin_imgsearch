@@ -1,0 +1,126 @@
+"""Yandex Images 上传并搜索包含相似图片的网站。"""
+
+import json
+from collections.abc import Mapping
+
+import httpx
+from bs4 import BeautifulSoup
+
+from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
+from .common import image_part, json_object
+from .web_results import (
+    candidate, check_json_status, check_web_response, engine_url, follow_result,
+    get_result, is_empty_page, result_cards,
+)
+
+ORIGIN = "https://yandex.com"
+HOSTS = frozenset({"yandex.com", "www.yandex.com", "yandex.ru", "www.yandex.ru"})
+REFERER = f"{ORIGIN}/images/"
+
+
+class YandexImages:
+    id = "yandex"
+    name = "Yandex Images"
+
+    async def search(
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+    ) -> list[SearchHit]:
+        response = await client.post(
+            f"{ORIGIN}/images/search",
+            params={
+                "rpt": "imageview", "format": "json",
+                "request": json.dumps({"blocks": [{"block": "b-page_type_search-by-image__link"}]}),
+            },
+            files={"upfile": image_part(image)},
+            headers={"Referer": REFERER}, follow_redirects=False,
+        )
+        response = await follow_result(client, response, HOSTS)
+        try:
+            page = check_web_response(response)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in {404, 405} or response.request.method != "POST":
+                raise
+            response = await client.post(
+                f"{ORIGIN}/images-apphost/image-download", params={"cbir_page": "search"},
+                files={"upfile": image_part(image)}, headers={"Referer": REFERER},
+                follow_redirects=False,
+            )
+            response = await follow_result(client, response, HOSTS)
+            page = check_web_response(response)
+        if page is None:
+            payload = json_object(response)
+            check_json_status(payload)
+            link = _search_link(payload)
+            if not link:
+                raise EngineError(EngineFailure.RESPONSE)
+            if link.startswith(("cbir_id=", "rpt=")):
+                link = f"/images/search?{link}"
+            url = engine_url(link, response.url, HOSTS)
+            if url.path != "/images/search":
+                raise EngineError(EngineFailure.RESPONSE)
+            response = await get_result(client, url, HOSTS, referer=REFERER)
+            page = check_web_response(response)
+        if page is None or response.url.path != "/images/search":
+            raise EngineError(EngineFailure.RESPONSE)
+
+        hits = _parse_sites(page, str(response.url))
+        if hits:
+            return hits
+        # 网站列表可作为结果页中的独立标签打开。
+        sites = page.select_one('a[href*="cbir_id"][href*="tab=sites"]')
+        if sites and response.url.params.get("tab") != "sites":
+            url = engine_url(sites.get("href"), response.url, HOSTS)
+            if url.path != "/images/search":
+                raise EngineError(EngineFailure.RESPONSE)
+            response = await get_result(client, url, HOSTS, referer=REFERER)
+            page = check_web_response(response)
+            if page is None or response.url.path != "/images/search":
+                raise EngineError(EngineFailure.RESPONSE)
+            hits = _parse_sites(page, str(response.url))
+            if hits:
+                return hits
+        if is_empty_page(page, ".CbirSites-NoResults, .CbirEmpty, .EmptyPage, h1, h2", (
+            "no similar images", "no sites found", "no matches", "ничего не найдено", "похожие изображения не найдены",
+        )):
+            return []
+        raise EngineError(EngineFailure.RESPONSE)
+
+
+def _search_link(payload: dict) -> str:
+    direct = payload.get("url")
+    if isinstance(direct, str):
+        return direct
+    image_id = payload.get("image_id")
+    if isinstance(image_id, str) and image_id:
+        return str(httpx.URL("/images/search", params={"rpt": "imageview", "cbir_id": image_id}))
+    blocks = payload.get("blocks")
+    if isinstance(blocks, list):
+        for block in blocks:
+            params = block.get("params") if isinstance(block, dict) else None
+            if isinstance(params, dict) and isinstance(params.get("url"), str):
+                return params["url"]
+    return ""
+
+
+def _parse_sites(page: BeautifulSoup, base: str) -> list[SearchHit]:
+    hits = result_cards(page, base, HOSTS, ".CbirSites-Item, .CbirSites-ItemTitle, .CbirSites-ItemLink")
+    if hits:
+        return hits
+    # 图片结果卡可能把目标网页放在 data-bem 中。
+    for item in page.select(".serp-item[data-bem]"):
+        try:
+            data = json.loads(item["data-bem"])
+        except ValueError:
+            continue
+        model = data.get("serp-item") if isinstance(data, dict) else None
+        if isinstance(model, dict):
+            preview = model.get("thumb")
+            snippet = model.get("snippet")
+            hit = candidate(
+                model.get("title"), snippet.get("url") if isinstance(snippet, dict) else None,
+                preview.get("url") if isinstance(preview, dict) else None,
+                base=base, exclude_hosts=HOSTS,
+            )
+            if hit:
+                hits.append(hit)
+    return hits
