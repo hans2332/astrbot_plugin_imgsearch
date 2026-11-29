@@ -14,12 +14,17 @@ class TraceMoe:
     name = "TraceMoe"
 
     async def search(
-        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
+        options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
         key = credentials.get("api_key", "").strip()
+        params = {"anilistInfo": ""}
+        if options and options.get("cut_borders"):
+            # 官方参数：搜索前裁去截图黑边，提高带黑边截图的命中率。
+            params["cutBorders"] = ""
         response = await client.post(
             "https://api.trace.moe/search",
-            params={"anilistInfo": ""},
+            params=params,
             files={"image": image_part(image)},
             headers={"x-trace-key": key} if key else {},
             follow_redirects=False,

@@ -51,7 +51,8 @@ class Engine(Protocol):
     name: str
 
     async def search(
-        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
+        options: Mapping[str, object] | None = None,
     ) -> Sequence[SearchHit]:
         """返回按引擎排序的命中列表。空列表表示无匹配。"""
 
@@ -127,13 +128,15 @@ async def search_engines(
     proxy: str | None,
     timeout: float,
     credentials: Mapping[str, Mapping[str, str]],
+    engine_options: Mapping[str, Mapping[str, object]] | None = None,
 ) -> list[EngineResult]:
     async def run(engine: Engine) -> EngineResult:
         try:
             async with asyncio.timeout(timeout):
                 # 独立客户端隔离各引擎的 Cookie 和连接状态。
                 async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
-                    hits = await engine.search(image, client, credentials.get(engine.id, {}))
+                    options = engine_options.get(engine.id) if engine_options else None
+                    hits = await engine.search(image, client, credentials.get(engine.id, {}), options)
                     return EngineResult(engine, tuple(hits))
         except (TimeoutError, httpx.TimeoutException):
             reason = "搜索超时"

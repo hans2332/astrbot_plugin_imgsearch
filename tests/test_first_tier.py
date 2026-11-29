@@ -207,3 +207,31 @@ def test_missing_credentials_avoids_network(runtime, monkeypatch, engine_id):
 def test_optional_credentials(runtime, monkeypatch, engine_id, credentials):
     result, requests = run_search(runtime, monkeypatch, engine_id, "hit", credentials)
     assert requests and result.hits and result.error is None
+
+
+def test_tracemoe_cut_borders_option(runtime, monkeypatch):
+    instance, _ = runtime
+    engine = instance.engines.get("tracemoe")
+    module = importlib.import_module(MODULE)
+    pages = json.loads((FIXTURES / "tracemoe.json").read_text(encoding="utf-8"))
+    seen = []
+    client_class = httpx.AsyncClient
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json=pages["hit"])
+
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **options: client_class(transport=httpx.MockTransport(handler), **options),
+    )
+    image = module.SearchImage(IMAGE, "image/png", "fixture.png")
+    plain, = asyncio.run(module.search_engines(
+        [engine], image, proxy=None, timeout=1, credentials={"tracemoe": {}},
+    ))
+    cut, = asyncio.run(module.search_engines(
+        [engine], image, proxy=None, timeout=1, credentials={"tracemoe": {}},
+        engine_options={"tracemoe": {"cut_borders": True}},
+    ))
+    assert seen == [{"anilistInfo": ""}, {"anilistInfo": "", "cutBorders": ""}]
+    assert plain.error is None and cut.error is None and cut.hits

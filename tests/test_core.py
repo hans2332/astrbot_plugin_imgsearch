@@ -86,7 +86,7 @@ def fake_engines(plugin):
         id = "alpha"
         name = "Alpha 图片"
 
-        async def search(self, image, client, credentials):
+        async def search(self, image, client, credentials, options=None):
             calls.append((self.id, image.content))
             return [
                 module.SearchHit("来源 A", "https://alpha.invalid/a", 0.96, verified_source=True),
@@ -97,7 +97,7 @@ def fake_engines(plugin):
         id = "beta"
         name = "Beta 图片"
 
-        async def search(self, image, client, credentials):
+        async def search(self, image, client, credentials, options=None):
             calls.append((self.id, image.content))
             return [module.SearchHit("候选 B", "https://beta.invalid/a")]
 
@@ -137,6 +137,9 @@ def test_load_and_register(runtime):
     assert instance.config["session_timeout_seconds"] == 120
     assert instance.config["image_similarity_threshold"] == 0.90
     assert len(instance.config["engine_enabled"]) == len(instance.config["engine_aliases"]) == 7
+    assert instance.config["image_context_enabled"] is True
+    assert instance.config["image_context_max_images"] == 20
+    assert instance.config["tracemoe_cut_borders"] is True
     assert instance.config["webui"]["initial_password"] == ""
     assert set(instance.config["credentials"]["ehentai"]) == {"ipb_member_id", "ipb_pass_hash", "igneous"}
 
@@ -435,14 +438,14 @@ def test_concurrency_timeout_and_safe_logging(
         class Slow:
             id = name = "slow"
 
-            async def search(self, image, client, credentials):
+            async def search(self, image, client, credentials, options=None):
                 started.set()
                 await asyncio.Event().wait()
 
         class Fast:
             id = name = "fast"
 
-            async def search(self, image, client, credentials):
+            async def search(self, image, client, credentials, options=None):
                 await started.wait()
                 concurrent.set()
                 if hit:
@@ -452,7 +455,7 @@ def test_concurrency_timeout_and_safe_logging(
         class Error:
             id = name = "error"
 
-            async def search(self, image, client, credentials):
+            async def search(self, image, client, credentials, options=None):
                 await concurrent.wait()
                 raise RuntimeError("cookie=secret-value")
 
@@ -492,6 +495,72 @@ def test_forward_fallback_and_text_platform(plugin, adapters, fake_engines):
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 
 
+def test_keyword_flow_falls_back_to_context_image(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    image = sample()
+
+    async def scenario():
+        posted = adapters("随手发一张图", Image.fromBytes(image))
+        await plugin.observe_image_context(posted)
+        bare = adapters("搜图")
+        await plugin.on_image_search_message(bare)
+        prompt = plain_text(bare.bot.send_group_msg)
+        assert "请选择搜图引擎" in prompt and "最近的一张图片" in prompt
+        choice = adapters("甲")
+        await plugin.on_image_search_message(choice)
+        node_texts(choice)
+        assert calls == [("alpha", image)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_named_engine_and_llm_tool_use_context_image(runtime, plugin, adapters, fake_engines):
+    from astrbot.api import ToolSet
+    from astrbot.api.message_components import Image
+    from astrbot.api.provider import ProviderRequest
+
+    _, tool = runtime
+    _, calls = fake_engines
+    image = sample()
+
+    async def scenario():
+        posted = adapters("先发图", Image.fromBytes(image))
+        await plugin.observe_image_context(posted)
+        direct = adapters("搜图 alpha")
+        await plugin.on_image_search_message(direct)
+        node_texts(direct)
+        assert calls == [("alpha", image)]
+
+        request = ProviderRequest(func_tool=ToolSet(tools=[tool]))
+        natural = adapters("这张图出自哪里")
+        await plugin.configure_tool_for_request(natural, request)
+        assert request.func_tool.get_tool(TOOL) is tool
+        assert [result async for result in tool.handler(natural)] == [None]
+        node_texts(natural)
+        assert calls == [("alpha", image), ("alpha", image), ("beta", image)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_context_disabled_keeps_old_prompts(plugin, adapters, fake_engines, monkeypatch):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    monkeypatch.setitem(plugin.config, "image_context_enabled", False)
+
+    async def scenario():
+        posted = adapters("先发图", Image.fromBytes(sample()))
+        await plugin.observe_image_context(posted)
+        bare = adapters("搜图")
+        await plugin.on_image_search_message(bare)
+        assert "请同时发送图片" in plain_text(bare.bot.send_group_msg)
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
 @pytest.mark.parametrize("proxy", [None, "http://localhost:8080", "socks5://localhost:1080"])
 def test_engine_proxy_and_credentials(proxy, plugin, fake_engines, monkeypatch):
     module, _ = fake_engines
@@ -507,7 +576,7 @@ def test_engine_proxy_and_credentials(proxy, plugin, fake_engines, monkeypatch):
     class Engine:
         id = name = "test"
 
-        async def search(self, image, http_client, credentials):
+        async def search(self, image, http_client, credentials, options=None):
             assert isinstance(http_client, original_client)
             assert credentials == {"api_key": "test-key"}
             return []

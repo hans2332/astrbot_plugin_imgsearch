@@ -15,7 +15,8 @@ class IQDB:
     name = "IQDB"
 
     async def search(
-        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
+        options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
         origin = "https://iqdb.org"
         if image.media_type not in {"image/jpeg", "image/png", "image/gif"} or len(image.content) > 8192 * 1024:
