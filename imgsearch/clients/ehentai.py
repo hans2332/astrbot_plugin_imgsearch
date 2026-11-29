@@ -7,7 +7,9 @@ import httpx
 from bs4 import BeautifulSoup
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
-from .common import follow_pages, parse_page, set_cookies, submit_image_form, web_url
+from .common import follow_pages, image_part, parse_page, set_cookies, submit_image_form, web_url
+
+UPLOAD_URL = "https://upld.e-hentai.org/image_lookup.php"
 
 
 class EHentai:
@@ -32,16 +34,30 @@ class EHentai:
             raise EngineError(EngineFailure.RESPONSE)
 
         landing = await follow_pages(client, await client.get(origin, follow_redirects=False), origin)
-        form = _page(landing).select_one('form:has(input[type="file"][name])')
-        if form is None:
+        landing_page = _page(landing)
+        form = landing_page.select_one('form:has(input[type="file"][name])')
+        if form is not None:
+            response = await submit_image_form(client, landing, form, origin, image)
+        elif landing_page.select_one("#fsdiv") and landing_page.select_one('a[onclick*="toggle_filesearch_pane"]'):
+            # 当前首页由脚本生成文件搜索表单，上传目标固定为官网的上传域名。
+            response = await client.post(
+                UPLOAD_URL,
+                data={"fs_similar": "on", "f_sfile": "File Search"},
+                files={"sfile": image_part(image)},
+                headers={"Origin": origin, "Referer": str(landing.url)},
+                follow_redirects=False,
+            )
+            response = await follow_pages(client, response, origin)
+        else:
             raise EngineError(EngineFailure.RESPONSE)
-        response = await submit_image_form(client, landing, form, origin, image)
         page = _page(response)
         if not response.url.params.get("f_shash") and response.url.path != "/image_lookup.php":
             raise EngineError(EngineFailure.RESPONSE)
 
         results = page.select_one(".itg")
         if results is None:
+            if any("no hits found" in p.get_text(" ", strip=True).casefold() for p in page.select("p")):
+                return []
             raise EngineError(EngineFailure.RESPONSE)
         if "no hits found" in results.get_text(" ", strip=True).casefold():
             return []

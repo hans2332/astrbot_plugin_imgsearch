@@ -15,7 +15,6 @@ MODULE = "data.plugins.astrbot_plugin_imgsearch.imgsearch.engines"
 CREDENTIALS = {
     "saucenao": {"api_key": "fixture-sauce"},
     "tracemoe": {"api_key": "fixture-trace"},
-    "ascii2d": {"_session_id": "fixture-session", "cf_clearance": "fixture-clearance"},
     "ehentai": {
         "ipb_member_id": "123", "ipb_pass_hash": "fixture-hash", "igneous": "fixture-igneous",
     },
@@ -65,26 +64,6 @@ class EngineScenario:
         check_upload(request, "file")
         return self.api({"maintenance": 403})
 
-    def ascii2d(self, request):
-        assert request.url.host == "ascii2d.net"
-        self.check_cookies(request)
-        if request.url.path == "/":
-            assert request.method == "GET"
-            return self.html("landing")
-        if request.url.path == "/search/file":
-            assert request.headers["origin"] == "https://ascii2d.net"
-            assert request.headers["referer"] == "https://ascii2d.net"
-            check_upload(request, "file", [("authenticity_token", ["fixture-csrf"]), ("commit", ["検索"])])
-            if self.scenario == "expired":
-                return self.html("expired", 422)
-            if self.scenario == "blocked":
-                return self.html("blocked", 403, {"cf-mitigated": "challenge"})
-            if self.scenario == "foreign":
-                return httpx.Response(303, headers={"Location": "https://untrusted.invalid/results"})
-            return httpx.Response(302, headers={"Location": "/search/color/fixture"})
-        assert request.method == "GET" and request.url.path == "/search/color/fixture"
-        return self.html(self.scenario)
-
     def iqdb(self, request):
         assert request.url.host == "iqdb.org" and "cookie" not in request.headers
         if request.url.path == "/":
@@ -97,7 +76,9 @@ class EngineScenario:
         return self.html(self.scenario)
 
     def ehentai(self, request):
-        assert request.url.host == "e-hentai.org"
+        dynamic_upload = self.scenario == "dynamic_empty" and request.method == "POST"
+        upload_host = "upld.e-hentai.org" if dynamic_upload else "e-hentai.org"
+        assert request.url.host == upload_host
         self.check_cookies(request)
         path = request.url.path
         if path == "/home.php":
@@ -112,10 +93,11 @@ class EngineScenario:
             check_upload(request, "sfile", [("fs_similar", ["on"]), ("f_sfile", ["File Search"])])
             if self.scenario == "quota":
                 return self.html("quota")
-            return httpx.Response(303, headers={"Location": "/?f_shash=" + "a" * 40 + "&fs_similar=on"})
+            result_url = "https://e-hentai.org/?f_shash=" + "a" * 40 + "&fs_similar=on"
+            return httpx.Response(303, headers={"Location": result_url})
         assert request.method == "GET" and path == "/"
         if not request.url.params:
-            return self.html("landing")
+            return self.html("dynamic_landing" if self.scenario == "dynamic_empty" else "landing")
         assert request.url.params["f_shash"] == "a" * 40
         return self.html(self.scenario)
 
@@ -142,7 +124,7 @@ def run_search(runtime, monkeypatch, engine_id, scenario, credentials=None):
 
 def test_registered_engines_use_the_existing_switches(runtime):
     instance, _ = runtime
-    names = ["saucenao", "tracemoe", "ascii2d", "iqdb", "animetrace", "ehentai"]
+    names = ["saucenao", "tracemoe", "iqdb", "animetrace", "ehentai"]
     assert [engine.id for engine in instance.engines.enabled({})][:len(names)] == names
     assert [engine.id for engine in instance.engines.enabled(instance.config["engine_enabled"])] == [
         "saucenao", "tracemoe", "iqdb",
@@ -152,7 +134,6 @@ def test_registered_engines_use_the_existing_switches(runtime):
 @pytest.mark.parametrize(("engine_id", "title", "url", "score", "verified"), [
     ("saucenao", "测试插画", "https://www.pixiv.net/en/artworks/1234", 0.9525, True),
     ("tracemoe", "测试动画 · 第 3 集 · 00:01:05", "https://anilist.co/anime/1234", 0.97, True),
-    ("ascii2d", "测试插画", "https://www.pixiv.net/artworks/2345", None, False),
     ("iqdb", "IQDB 匹配 · danbooru.donmai.us", "https://danbooru.donmai.us/posts/123", 0.91, False),
     ("animetrace", "测试作品 · 角色甲", "https://www.animetrace.com/", None, False),
     ("ehentai", "测试画廊", "https://e-hentai.org/g/100/abcdef1234/", None, False),
@@ -164,14 +145,20 @@ def test_search_hit(runtime, monkeypatch, engine_id, title, url, score, verified
     assert (first.title, first.url, first.similarity, first.verified_source) == (title, url, score, verified)
     assert all(not hit.verified_source for hit in result.hits[1:])
     assert [request.method for request in requests].count("POST") == 1
-    if engine_id in {"saucenao", "tracemoe", "ascii2d", "iqdb"}:
+    if engine_id in {"saucenao", "tracemoe", "iqdb"}:
         assert first.thumbnail
 
 
-@pytest.mark.parametrize("engine_id", ["saucenao", "tracemoe", "ascii2d", "iqdb", "animetrace", "ehentai"])
+@pytest.mark.parametrize("engine_id", ["saucenao", "tracemoe", "iqdb", "animetrace", "ehentai"])
 def test_no_match(runtime, monkeypatch, engine_id):
     result, requests = run_search(runtime, monkeypatch, engine_id, "empty")
     assert requests and result.hits == () and result.error is None
+
+
+def test_ehentai_dynamic_upload_returns_confirmed_no_match(runtime, monkeypatch):
+    result, requests = run_search(runtime, monkeypatch, "ehentai", "dynamic_empty")
+    assert result.error is None and not result.hits
+    assert [request.method for request in requests] == ["GET", "GET", "POST", "GET"]
 
 
 @pytest.mark.parametrize(("engine_id", "scenario", "reason"), [
@@ -182,10 +169,6 @@ def test_no_match(runtime, monkeypatch, engine_id):
     ("tracemoe", "invalid", "CREDENTIALS"),
     ("tracemoe", "quota", "RATE_LIMIT"),
     ("tracemoe", "broken", "RESPONSE"),
-    ("ascii2d", "expired", "SESSION"),
-    ("ascii2d", "blocked", "ACCESS"),
-    ("ascii2d", "foreign", "ACCESS"),
-    ("ascii2d", "broken", "RESPONSE"),
     ("iqdb", "invalid_image", "IMAGE"),
     ("iqdb", "blocked", "ACCESS"),
     ("iqdb", "botcheck", "ACCESS"),
@@ -203,15 +186,13 @@ def test_engine_failure_is_not_no_match(runtime, monkeypatch, engine_id, scenari
     result, requests = run_search(runtime, monkeypatch, engine_id, scenario)
     assert requests
     assert result.hits == () and result.error == module.EngineFailure[reason].value
-    if scenario == "foreign":
-        assert len(requests) == 2
     if engine_id == "ehentai" and scenario == "invalid":
         assert all(request.method == "GET" for request in requests)
     assert result.error in caplog.text
-    assert all(value not in caplog.text for value in ("fixture-hash", "fixture-sauce", "fixture-session"))
+    assert all(value not in caplog.text for value in ("fixture-hash", "fixture-sauce"))
 
 
-@pytest.mark.parametrize("engine_id", ["saucenao", "ascii2d", "ehentai"])
+@pytest.mark.parametrize("engine_id", ["saucenao", "ehentai"])
 def test_missing_credentials_avoids_network(runtime, monkeypatch, engine_id):
     module = importlib.import_module(MODULE)
     result, requests = run_search(runtime, monkeypatch, engine_id, "hit", {})
@@ -221,7 +202,6 @@ def test_missing_credentials_avoids_network(runtime, monkeypatch, engine_id):
 
 @pytest.mark.parametrize(("engine_id", "credentials"), [
     ("tracemoe", {}),
-    ("ascii2d", {"_session_id": "fixture-session"}),
     ("ehentai", {"ipb_member_id": "123", "ipb_pass_hash": "fixture-hash"}),
 ])
 def test_optional_credentials(runtime, monkeypatch, engine_id, credentials):

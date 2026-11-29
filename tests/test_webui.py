@@ -134,7 +134,7 @@ def test_auth_cookie_csrf_throttle_expiry_and_logout(plugin, monkeypatch):
 
         other = ApiClient(plugin.webui, address="127.0.0.2")
         response, initial = await other.login()
-        assert response.status == 200 and len(initial["engines"]) == 12
+        assert response.status == 200 and len(initial["engines"]) == 7
         morsel = response.cookies[COOKIE]
         assert morsel["httponly"] and morsel["samesite"] == "Strict" and morsel["path"] == "/api"
         response, _ = await other.send("PATCH", "/api/config", {"llm_tool_enabled": False}, csrf=False)
@@ -184,7 +184,7 @@ def test_credentials_are_write_only_and_can_be_cleared_individually(plugin):
     config.save_config({
         "credentials": {
             **config["credentials"],
-            "ascii2d": {"_session_id": "private-session", "cf_clearance": "private-clearance"},
+            "ehentai": {"ipb_member_id": "private-member", "ipb_pass_hash": "private-hash", "igneous": ""},
         },
         "proxy": "http://private-user:private-proxy@proxy.invalid:8877",
     })
@@ -192,31 +192,30 @@ def test_credentials_are_write_only_and_can_be_cleared_individually(plugin):
     async def scenario():
         client = ApiClient(plugin.webui)
         _, result = await client.login()
-        ascii2d = engine_state(result, "ascii2d")
-        assert ascii2d["credential_state"] == "ready"
-        assert {field["key"] for field in ascii2d["fields"]} == {"_session_id", "cf_clearance"}
-        assert {field["key"] for field in engine_state(result, "ehentai")["fields"]} == {
+        ehentai = engine_state(result, "ehentai")
+        assert ehentai["credential_state"] == "ready"
+        assert {field["key"] for field in ehentai["fields"]} == {
             "ipb_member_id", "ipb_pass_hash", "igneous",
         }
         assert engine_state(result, "iqdb")["credential_state"] == "none"
         assert result["config"]["proxy_set"]
         assert all(value not in json.dumps(result, ensure_ascii=False) for value in (
-            PASSWORD, "private-user", "private-proxy", "private-session", "private-clearance",
+            PASSWORD, "private-user", "private-proxy", "private-member", "private-hash",
         ))
 
-        result = await client.ok("PATCH", "/api/engines/ascii2d", {
-            "credentials": {"_session_id": "", "cf_clearance": "new-private-clearance"},
+        result = await client.ok("PATCH", "/api/engines/ehentai", {
+            "credentials": {"ipb_member_id": "", "ipb_pass_hash": "new-private-hash"},
         })
-        assert "new-private-clearance" not in json.dumps(result)
-        assert saved(plugin)["credentials"]["ascii2d"] == {
-            "_session_id": "private-session", "cf_clearance": "new-private-clearance",
+        assert "new-private-hash" not in json.dumps(result)
+        assert saved(plugin)["credentials"]["ehentai"] == {
+            "ipb_member_id": "private-member", "ipb_pass_hash": "new-private-hash", "igneous": "",
         }
-        result = await client.ok("PATCH", "/api/engines/ascii2d", {"clear_credentials": ["_session_id"]})
-        fields = {field["key"]: field["configured"] for field in engine_state(result, "ascii2d")["fields"]}
-        assert fields == {"_session_id": False, "cf_clearance": True}
-        assert engine_state(result, "ascii2d")["credential_state"] == "missing"
-        assert saved(plugin)["credentials"]["ascii2d"]["_session_id"] == ""
-        response, _ = await client.send("PATCH", "/api/engines/ascii2d", {"credentials": {"extra": "x"}})
+        result = await client.ok("PATCH", "/api/engines/ehentai", {"clear_credentials": ["ipb_member_id"]})
+        fields = {field["key"]: field["configured"] for field in engine_state(result, "ehentai")["fields"]}
+        assert fields == {"ipb_member_id": False, "ipb_pass_hash": True, "igneous": False}
+        assert engine_state(result, "ehentai")["credential_state"] == "missing"
+        assert saved(plugin)["credentials"]["ehentai"]["ipb_member_id"] == ""
+        response, _ = await client.send("PATCH", "/api/engines/ehentai", {"credentials": {"extra": "x"}})
         assert response.status == 400
 
     asyncio.run(scenario())
@@ -227,26 +226,26 @@ def test_alias_switch_and_global_config_apply_to_active_plugin(plugin):
         client = ApiClient(plugin.webui)
         assert (await client.login())[0].status == 200
         for aliases in ([" iqDB  "], ["Yandex    Images"], ["Straße", "STRASSE"]):
-            response, payload = await client.send("PATCH", "/api/engines/ascii2d", {"aliases": aliases})
+            response, payload = await client.send("PATCH", "/api/engines/ehentai", {"aliases": aliases})
             assert response.status == 400
             assert "冲突" in payload["error"] or "重复" in payload["error"]
-        data = await client.ok("PATCH", "/api/engines/ascii2d", {"enabled": True, "aliases": ["特征"]})
-        assert engine_state(data, "ascii2d")["aliases"] == ["特征"]
-        assert engine_state(data, "ascii2d")["enabled"] is True
-        assert [engine.id for engine in plugin._enabled()] == ["saucenao", "tracemoe", "ascii2d", "iqdb"]
-        assert plugin.engines.names(plugin._aliases())["特征"].id == "ascii2d"
-        response, _ = await client.send("PATCH", "/api/engines/baidu", {"aliases": ["特征"]})
+        data = await client.ok("PATCH", "/api/engines/ehentai", {"enabled": True, "aliases": ["特征"]})
+        assert engine_state(data, "ehentai")["aliases"] == ["特征"]
+        assert engine_state(data, "ehentai")["enabled"] is True
+        assert [engine.id for engine in plugin._enabled()] == ["saucenao", "tracemoe", "iqdb", "ehentai"]
+        assert plugin.engines.names(plugin._aliases())["特征"].id == "ehentai"
+        response, _ = await client.send("PATCH", "/api/engines/yandex", {"aliases": ["特征"]})
         assert response.status == 400
 
         data = await client.ok("PATCH", "/api/config", {
-            "trigger_words": ["查图"], "default_engines": ["ascii2d", "iqdb"], "llm_tool_enabled": False,
+            "trigger_words": ["查图"], "default_engines": ["ehentai", "iqdb"], "llm_tool_enabled": False,
             "session_timeout_seconds": 90, "engine_timeout_seconds": 7, "image_similarity_threshold": 0.88,
             "proxy": "socks5://fixture.invalid:1080",
         })
         assert not data["restart_required"]
         assert not data["config"]["llm_tool_enabled"]
         assert data["config"]["proxy_set"]
-        assert data["config"]["default_engines"] == ["ascii2d", "iqdb"]
+        assert data["config"]["default_engines"] == ["ehentai", "iqdb"]
         assert plugin._selection("查图", plugin.engines.names(plugin._aliases())) == ""
         assert plugin._selection("搜图", plugin.engines.names(plugin._aliases())) is None
         assert plugin.config["image_similarity_threshold"] == 0.88

@@ -56,11 +56,6 @@
         "type": "bool",
         "default": true
       },
-      "ascii2d": {
-        "description": "Ascii2D",
-        "type": "bool",
-        "default": false
-      },
       "iqdb": {
         "description": "IQDB",
         "type": "bool",
@@ -76,11 +71,6 @@
         "type": "bool",
         "default": false
       },
-      "tineye": {
-        "description": "TinEye",
-        "type": "bool",
-        "default": false
-      },
       "yandex": {
         "description": "Yandex Images",
         "type": "bool",
@@ -88,21 +78,6 @@
       },
       "serpapi": {
         "description": "SerpApi",
-        "type": "bool",
-        "default": false
-      },
-      "baidu": {
-        "description": "百度识图",
-        "type": "bool",
-        "default": false
-      },
-      "sogou": {
-        "description": "搜狗图片",
-        "type": "bool",
-        "default": false
-      },
-      "so360": {
-        "description": "360 识图",
         "type": "bool",
         "default": false
       }
@@ -122,11 +97,6 @@
         "type": "list",
         "default": []
       },
-      "ascii2d": {
-        "description": "Ascii2D",
-        "type": "list",
-        "default": []
-      },
       "iqdb": {
         "description": "IQDB",
         "type": "list",
@@ -142,11 +112,6 @@
         "type": "list",
         "default": []
       },
-      "tineye": {
-        "description": "TinEye",
-        "type": "list",
-        "default": []
-      },
       "yandex": {
         "description": "Yandex Images",
         "type": "list",
@@ -154,21 +119,6 @@
       },
       "serpapi": {
         "description": "SerpApi",
-        "type": "list",
-        "default": []
-      },
-      "baidu": {
-        "description": "百度识图",
-        "type": "list",
-        "default": []
-      },
-      "sogou": {
-        "description": "搜狗图片",
-        "type": "list",
-        "default": []
-      },
-      "so360": {
-        "description": "360 识图",
         "type": "list",
         "default": []
       }
@@ -196,24 +146,6 @@
         "items": {
           "api_key": {
             "description": "TraceMoe API key（选填）",
-            "type": "string",
-            "default": "",
-            "obfuscated": true
-          }
-        }
-      },
-      "ascii2d": {
-        "description": "Ascii2D",
-        "type": "object",
-        "items": {
-          "_session_id": {
-            "description": "Ascii2D _session_id（必填）",
-            "type": "string",
-            "default": "",
-            "obfuscated": true
-          },
-          "cf_clearance": {
-            "description": "Ascii2D cf_clearance（选填）",
             "type": "string",
             "default": "",
             "obfuscated": true

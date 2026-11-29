@@ -2,7 +2,6 @@
 
 REQUIRED_FIELDS = {
     "saucenao": ("api_key",),
-    "ascii2d": ("_session_id",),
     "ehentai": ("ipb_member_id", "ipb_pass_hash"),
     "serpapi": ("api_key",),
 }
@@ -16,14 +15,6 @@ GUIDES = {
         "url": "https://trace.moe/",
         "steps": ["可直接使用。已有 TraceMoe API Key 时，可从账户管理处复制并填入 api_key。"],
     },
-    "ascii2d": {
-        "url": "https://ascii2d.net/",
-        "steps": [
-            "在浏览器中打开官网并建立自己的站点会话。",
-            "在浏览器开发者工具的存储面板找到 ascii2d.net 的 Cookie，将 _session_id 的值填入同名字段。",
-            "若浏览器已有 cf_clearance，可将其值填入同名选填字段。会话过期后用当前值替换。",
-        ],
-    },
     "iqdb": {"url": "https://iqdb.org/", "steps": ["免凭据，启用后可直接使用。"]},
     "animetrace": {"url": "https://www.animetrace.com/", "steps": ["免凭据，启用后可直接使用。"]},
     "ehentai": {
@@ -34,7 +25,6 @@ GUIDES = {
             "若当前站点会话已有 igneous，可单独填入 igneous。",
         ],
     },
-    "tineye": {"url": "https://tineye.com/", "steps": ["免凭据，启用后可直接使用。"]},
     "yandex": {"url": "https://yandex.com/images", "steps": ["免凭据，启用后可直接使用。"]},
     "serpapi": {
         "url": "https://serpapi.com/manage-api-key",
@@ -43,7 +33,4 @@ GUIDES = {
             "通过 Google Reverse Image API 搜索，需要 SerpApi 可访问的图片 URL。",
         ],
     },
-    "baidu": {"url": "https://graph.baidu.com/", "steps": ["免凭据，启用后可直接使用。"]},
-    "sogou": {"url": "https://pic.sogou.com/", "steps": ["免凭据，启用后可直接使用。"]},
-    "so360": {"url": "https://st.so.com/", "steps": ["免凭据，启用后可直接使用。"]},
 }

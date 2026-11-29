@@ -255,8 +255,10 @@ function testPayload(row, sharedOnly = false) {
     const input = control(row.testForm, "image_url");
     const url = input.value.trim();
     if (!/^https?:\/\//i.test(url) || !input.validity.valid) {
-      row.details.open = true;
-      input.focus();
+      if (!sharedOnly) {
+        row.details.open = true;
+        input.focus();
+      }
       throw new Error(row.name + " 需要可公开访问的 HTTP 或 HTTPS 图片 URL。");
     }
     return {image_url: url};
@@ -265,18 +267,26 @@ function testPayload(row, sharedOnly = false) {
   const localFile = sharedOnly ? null : control(row.testForm, "image").files[0];
   const image = localFile || sharedImage.files[0];
   if (!image) {
-    if (sharedOnly) sharedImage.focus();
     throw new Error(sharedOnly ? "请先选择公用测试图。" : "请先选择公用测试图或此引擎的测试图。");
   }
   if (image.size > 20 * 1024 * 1024) throw new Error("测试图片不能超过 20 MiB。");
   return image;
 }
 
+function showTestResult(row, outcome) {
+  const passed = outcome.status === "success";
+  const status = textNode("span");
+  badge(status, passed ? "成功" : "失败", passed ? "ok" : "error");
+  row.testResult.replaceChildren(status, textNode("span", outcome.elapsed_ms + " ms", "latency"),
+    textNode("span", outcome.summary));
+  row.testResult.hidden = false;
+  return passed;
+}
+
 function runEngineTest(row, payload) {
   return withButton(row.testButton, "测试中…", async () => {
     const data = payload ?? testPayload(row);
-    const bar = row.testResult;
-    bar.hidden = true;
+    row.testResult.hidden = true;
     const start = performance.now();
     let outcome;
     try {
@@ -289,13 +299,7 @@ function runEngineTest(row, payload) {
         summary: error.status ? error.message : "请求未完成，请稍后重试。",
       };
     }
-    const passed = outcome.status === "success";
-    const status = textNode("span");
-    badge(status, passed ? "成功" : "失败", passed ? "ok" : "error");
-    bar.replaceChildren(status, textNode("span", outcome.elapsed_ms + " ms", "latency"),
-      textNode("span", outcome.summary));
-    bar.hidden = false;
-    return passed;
+    return showTestResult(row, outcome);
   });
 }
 
@@ -307,18 +311,24 @@ function updateBatchButton() {
 batchButton.addEventListener("click", async () => {
   await withButton(batchButton, "批量测试中…", async () => {
     const selected = [...rows.values()].filter((row) => row.testSelected.checked);
-    if (selected.some((row) => row.testButton.disabled)) {
-      throw new Error("所选引擎中已有测试在运行，请等测试完成后再试。");
-    }
-    const jobs = selected.map((row) => ({row, payload: testPayload(row, true)}));
-    const results = await Promise.all(jobs.map(({row, payload}) => {
+    const results = await Promise.all(selected.map(async (row) => {
       row.details.open = true;
-      return runEngineTest(row, payload);
+      if (row.testButton.disabled) return "skipped";
+      let payload;
+      try {
+        payload = testPayload(row, true);
+      } catch (error) {
+        showTestResult(row, {status: "failure", elapsed_ms: 0, summary: error.message});
+        return "failure";
+      }
+      return await runEngineTest(row, payload) ? "success" : "failure";
     }));
     if (selected.some((row) => row.testButton.isConnected)) {
-      const successes = results.filter(Boolean).length;
-      const failures = results.length - successes;
-      toast(`测试完成，${successes} 项成功，${failures} 项失败。`, failures ? "warning" : "ok");
+      const successes = results.filter((result) => result === "success").length;
+      const failures = results.filter((result) => result === "failure").length;
+      const skipped = results.length - successes - failures;
+      const status = skipped ? `，${skipped} 项因正在测试而跳过` : "";
+      toast(`测试完成，${successes} 项成功，${failures} 项失败${status}。`, failures || skipped ? "warning" : "ok");
     }
   });
   updateBatchButton();

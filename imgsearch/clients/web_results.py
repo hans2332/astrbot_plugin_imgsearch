@@ -1,7 +1,5 @@
 """第二梯队网页引擎共用的导航、验证页识别和候选解析。"""
 
-import json
-import re
 from collections.abc import Iterable
 from urllib.parse import urlsplit
 
@@ -18,12 +16,11 @@ def _gate_url(url: httpx.URL) -> None:
     path = url.path.casefold().rstrip("/")
     if (
         path.startswith(("/sorry", "/showcaptcha", "/checkcaptcha", "/captcha", "/verify"))
-        or url.host in {"captcha.baidu.com", "captcha.so.com", "antispider.sogou.com"}
         or path.endswith(("/verify.html", "/captcha.html"))
     ):
         raise EngineError(EngineFailure.CAPTCHA)
     if (
-        url.host in {"consent.google.com", "accounts.google.com", "passport.yandex.com", "passport.baidu.com"}
+        url.host in {"consent.google.com", "accounts.google.com", "passport.yandex.com"}
         or path in {"/login", "/signin", "/sign-in", "/consent"}
     ):
         raise EngineError(EngineFailure.SESSION)
@@ -122,20 +119,6 @@ async def get_result(
 ) -> httpx.Response:
     response = await client.get(target, headers={"Referer": referer}, follow_redirects=False)
     return await follow_result(client, response, hosts)
-
-
-def state_json(page: BeautifulSoup, pattern: re.Pattern[str]) -> object | None:
-    """只读取网页脚本里指定标记后面的 JSON，不运行站点脚本。"""
-    for script in page.find_all("script"):
-        source = script.string or ""
-        marker = pattern.search(source)
-        if marker:
-            try:
-                value, _ = json.JSONDecoder().raw_decode(source[marker.end():].lstrip())
-            except ValueError:
-                continue
-            return value
-    return None
 
 
 def candidate(
