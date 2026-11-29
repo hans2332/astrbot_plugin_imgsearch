@@ -1,15 +1,16 @@
 """通过 SerpApi 的 Google Reverse Image API 搜索图片地址。"""
 
+import base64
 from collections.abc import Mapping
 
 import httpx
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
-from .common import array, check_status, clean_text, image_part, json_object, web_url
+from .common import array, check_status, clean_text, json_object, web_url
 from .web_results import candidate, report_gate_message
 
 ENDPOINT = "https://serpapi.com/search.json"
-TEMP_HOST_API = "https://litterbox.catbox.moe/resources/internals/api.php"
+IMGBB_API = "https://api.imgbb.com/1/upload"
 
 
 class SerpApi:
@@ -26,8 +27,10 @@ class SerpApi:
             raise EngineError(EngineFailure.CREDENTIALS)
         image_url = web_url(image.image_url)
         if not image_url and options and options.get("image_host_fallback"):
-            # 没有公开链接时先传临时图床（Litterbox，1 小时后自动删除）再搜索。
-            image_url = await _upload_temp_host(image, client)
+            # 没有公开链接时先传 imgbb 图床（1 小时后自动删除）再搜索。
+            imgbb_key = credentials.get("imgbb_api_key", "").strip()
+            if imgbb_key:
+                image_url = await _upload_imgbb(image, client, imgbb_key)
         if not image_url:
             raise EngineError(EngineFailure.IMAGE_URL)
         response = await client.get(
@@ -63,20 +66,30 @@ class SerpApi:
         return _candidates(data)
 
 
-async def _upload_temp_host(image: SearchImage, client: httpx.AsyncClient) -> str:
+async def _upload_imgbb(image: SearchImage, client: httpx.AsyncClient, api_key: str) -> str:
     try:
         response = await client.post(
-            TEMP_HOST_API,
-            data={"reqtype": "fileupload", "time": "1h"},
-            files={"fileToUpload": image_part(image)},
+            IMGBB_API,
+            params={"key": api_key},
+            data={
+                "image": base64.b64encode(image.content).decode("ascii"),
+                "expiration": "3600",
+            },
             follow_redirects=False,
         )
     except httpx.HTTPError:
         return ""
     if response.status_code != 200:
         return ""
-    url = web_url(response.text.strip())
-    if not url.startswith("https://") or not httpx.URL(url).host.endswith("catbox.moe"):
+    try:
+        payload = response.json()
+    except ValueError:
+        return ""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or payload.get("success") is not True:
+        return ""
+    url = web_url(data.get("url"))
+    if not url.startswith("https://") or httpx.URL(url).host != "i.ibb.co":
         return ""
     return url
 

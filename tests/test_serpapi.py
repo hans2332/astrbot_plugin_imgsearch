@@ -97,31 +97,42 @@ def test_serpapi_rejects_missing_key_or_unusable_url_without_request(serpapi_sea
     assert count == 0 and result.error == importlib.import_module(MODULE).EngineFailure[failure].value
 
 
-def test_serpapi_uploads_to_temp_host_when_no_public_url(runtime, monkeypatch):
+IMGBB_KEY = "fixture-imgbb-secret"
+
+
+def test_serpapi_uploads_to_imgbb_when_no_public_url(runtime, monkeypatch):
+    import base64
+    from urllib.parse import parse_qs
+
     instance, _ = runtime
     module = importlib.import_module(MODULE)
     engine = instance.engines.get("serpapi")
     fixtures = json.loads(FIXTURES.read_text(encoding="utf-8"))
-    hosted = "https://litter.catbox.moe/fixture.png"
+    hosted = "https://i.ibb.co/fixture/fixture.png"
     calls = []
     client_class = httpx.AsyncClient
 
     def mock(request):
         calls.append((request.method, request.url.host))
-        if request.url.host == "litterbox.catbox.moe":
-            assert request.method == "POST"
-            return httpx.Response(200, text=hosted)
+        if request.url.host == "api.imgbb.com":
+            assert request.method == "POST" and request.url.params["key"] == IMGBB_KEY
+            form = parse_qs(request.content.decode())
+            assert form["image"] == [base64.b64encode(IMAGE).decode()]
+            assert form["expiration"] == ["3600"]
+            return httpx.Response(200, json={
+                "data": {"url": hosted}, "success": True, "status": 200,
+            })
         assert request.url.host == "serpapi.com"
         assert request.url.params["image_url"] == hosted
         return httpx.Response(200, json=fixtures["visual"])
 
     def failing(request):
         calls.append((request.method, request.url.host))
-        return httpx.Response(500, text="unavailable")
+        return httpx.Response(400, json={"success": False, "status": 400})
 
     image = module.SearchImage(IMAGE, "image/png", "fixture.png")
     options = {"serpapi": {"image_host_fallback": True}}
-    credentials = {"serpapi": {"api_key": API_KEY}}
+    credentials = {"serpapi": {"api_key": API_KEY, "imgbb_api_key": IMGBB_KEY}}
     monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client_class(
         transport=httpx.MockTransport(mock), **opts
     ))
@@ -129,7 +140,7 @@ def test_serpapi_uploads_to_temp_host_when_no_public_url(runtime, monkeypatch):
         [engine], image, proxy=None, timeout=1, credentials=credentials, engine_options=options,
     ))
     assert result.error is None and result.hits
-    assert calls == [("POST", "litterbox.catbox.moe"), ("GET", "serpapi.com")]
+    assert calls == [("POST", "api.imgbb.com"), ("GET", "serpapi.com")]
 
     calls.clear()
     monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client_class(
@@ -139,4 +150,13 @@ def test_serpapi_uploads_to_temp_host_when_no_public_url(runtime, monkeypatch):
         [engine], image, proxy=None, timeout=1, credentials=credentials, engine_options=options,
     ))
     assert result.error == module.EngineFailure.IMAGE_URL.value
-    assert calls == [("POST", "litterbox.catbox.moe")]
+    assert calls == [("POST", "api.imgbb.com")]
+
+    # 没填 imgbb 凭据时不发出任何请求，直接报图片地址不可用。
+    calls.clear()
+    result, = asyncio.run(module.search_engines(
+        [engine], image, proxy=None, timeout=1,
+        credentials={"serpapi": {"api_key": API_KEY}}, engine_options=options,
+    ))
+    assert result.error == module.EngineFailure.IMAGE_URL.value
+    assert calls == []
