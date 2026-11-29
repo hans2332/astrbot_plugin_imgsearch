@@ -10,6 +10,8 @@ const loginError = byId("login-error");
 const globalForm = byId("global-form");
 const listenerForm = byId("listener-form");
 const passwordForm = byId("password-form");
+const sharedImage = byId("shared-image");
+const batchButton = byId("test-selected");
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 const rows = new Map();
 const defaultOptions = new Map();
@@ -88,7 +90,7 @@ async function withButton(button, busyLabel, job) {
   button.setAttribute("aria-busy", "true");
   button.textContent = busyLabel;
   try {
-    await job();
+    return await job();
   } catch (error) {
     if (!error.silent) toast(error.message || "请求未完成。", "error");
   } finally {
@@ -140,11 +142,12 @@ function showLogin(message = "") {
   globalForm.reset();
   listenerForm.reset();
   passwordForm.reset();
-  byId("shared-image").value = "";
+  sharedImage.value = "";
   for (const id of ["engine-list", "default-engines", "enabled-table", "toasts"]) {
     byId(id).replaceChildren();
   }
   rows.clear();
+  updateBatchButton();
   defaultOptions.clear();
   loginError.textContent = message;
   loginError.hidden = !message;
@@ -247,6 +250,80 @@ function enginePath(id) {
   return "/api/engines/" + encodeURIComponent(id);
 }
 
+function testPayload(row, sharedOnly = false) {
+  if (row.requiresImageUrl) {
+    const input = control(row.testForm, "image_url");
+    const url = input.value.trim();
+    if (!/^https?:\/\//i.test(url) || !input.validity.valid) {
+      row.details.open = true;
+      input.focus();
+      throw new Error(row.name + " 需要可公开访问的 HTTP 或 HTTPS 图片 URL。");
+    }
+    return {image_url: url};
+  }
+
+  const localFile = sharedOnly ? null : control(row.testForm, "image").files[0];
+  const image = localFile || sharedImage.files[0];
+  if (!image) {
+    if (sharedOnly) sharedImage.focus();
+    throw new Error(sharedOnly ? "请先选择公用测试图。" : "请先选择公用测试图或此引擎的测试图。");
+  }
+  if (image.size > 20 * 1024 * 1024) throw new Error("测试图片不能超过 20 MiB。");
+  return image;
+}
+
+function runEngineTest(row, payload) {
+  return withButton(row.testButton, "测试中…", async () => {
+    const data = payload ?? testPayload(row);
+    const bar = row.testResult;
+    bar.hidden = true;
+    const start = performance.now();
+    let outcome;
+    try {
+      outcome = await request(enginePath(row.id) + "/test", "POST", data);
+    } catch (error) {
+      if (error.silent) return false;
+      outcome = {
+        status: "failure",
+        elapsed_ms: Math.round(performance.now() - start),
+        summary: error.status ? error.message : "请求未完成，请稍后重试。",
+      };
+    }
+    const passed = outcome.status === "success";
+    const status = textNode("span");
+    badge(status, passed ? "成功" : "失败", passed ? "ok" : "error");
+    bar.replaceChildren(status, textNode("span", outcome.elapsed_ms + " ms", "latency"),
+      textNode("span", outcome.summary));
+    bar.hidden = false;
+    return passed;
+  });
+}
+
+function updateBatchButton() {
+  batchButton.disabled = batchButton.hasAttribute("aria-busy") ||
+    ![...rows.values()].some((row) => row.testSelected.checked);
+}
+
+batchButton.addEventListener("click", async () => {
+  await withButton(batchButton, "批量测试中…", async () => {
+    const selected = [...rows.values()].filter((row) => row.testSelected.checked);
+    if (selected.some((row) => row.testButton.disabled)) {
+      throw new Error("所选引擎中已有测试在运行，请等测试完成后再试。");
+    }
+    const jobs = selected.map((row) => ({row, payload: testPayload(row, true)}));
+    const results = await Promise.all(jobs.map(({row, payload}) => {
+      row.details.open = true;
+      return runEngineTest(row, payload);
+    }));
+    if (selected.some((row) => row.testButton.isConnected)) {
+      const successes = results.filter(Boolean).length;
+      const failures = results.length - successes;
+      toast(`测试完成，${successes} 项成功，${failures} 项失败。`, failures ? "warning" : "ok");
+    }
+  });
+  updateBatchButton();
+});
+
 function updateCredentialField(field, configured) {
   badge(field.status, configured ? "已设置" : "未设置", configured ? "ok" : "off");
   field.clear.disabled = !configured;
@@ -295,10 +372,17 @@ function mountEngine(engine) {
   const aliasForm = card.querySelector(".alias-form");
   const aliasInput = control(aliasForm, "aliases");
   aliasInput.value = shownList(engine.aliases);
+  const test = card.querySelector(".test-form");
+  const testSelected = card.querySelector(".test-select input");
+  testSelected.setAttribute("aria-label", "待测 " + engine.name);
+  testSelected.addEventListener("change", updateBatchButton);
   const row = {
     id: engine.id, toggle, aliasInput, aliasSaved: aliasInput.value,
     aliasMessage: card.querySelector(".alias-error"),
     badge: card.querySelector(".credential-badge"), fields: new Map(),
+    name: engine.name, requiresImageUrl: engine.requires_image_url, testSelected,
+    details: card.querySelector("details"), testForm: test,
+    testButton: test.querySelector("button"), testResult: test.querySelector(".test-result"),
   };
   rows.set(row.id, row);
 
@@ -349,41 +433,11 @@ function mountEngine(engine) {
     });
   });
 
-  const test = card.querySelector(".test-form");
   test.querySelector(".test-file").hidden = engine.requires_image_url;
   test.querySelector(".test-url").hidden = !engine.requires_image_url;
   test.addEventListener("submit", (event) => {
     event.preventDefault();
-    let payload;
-    if (engine.requires_image_url) {
-      const imageUrl = control(test, "image_url").value.trim();
-      if (!imageUrl) {
-        toast("请填写可公开访问的测试图片 URL。", "warning");
-        return;
-      }
-      payload = {image_url: imageUrl};
-    } else {
-      payload = control(test, "image").files[0] || byId("shared-image").files[0];
-      if (!payload) {
-        toast("请先选择公用测试图或此引擎的测试图。", "warning");
-        return;
-      }
-      if (payload.size > 20 * 1024 * 1024) {
-        toast("测试图片不能超过 20 MiB。", "error");
-        return;
-      }
-    }
-    withButton(event.submitter, "测试中…", async () => {
-      const bar = test.querySelector(".test-result");
-      bar.hidden = true;
-      const outcome = await request(enginePath(row.id) + "/test", "POST", payload);
-      const passed = outcome.status === "success";
-      const status = textNode("span");
-      badge(status, passed ? "成功" : "失败", passed ? "ok" : "error");
-      bar.replaceChildren(status, textNode("span", outcome.elapsed_ms + " ms", "latency"),
-        textNode("span", outcome.summary));
-      bar.hidden = false;
-    });
+    runEngineTest(row);
   });
   mountGuide(card.querySelector(".credential-guide"), engine.guide);
   byId("engine-list").append(card);

@@ -44,8 +44,11 @@
         </div>
         <div class="card shared-upload">
           <label for="shared-image">公用测试图</label>
-          <p class="hint">选定图片后，可在任意引擎面板中复用。</p>
+          <p class="hint">勾选要测试的引擎。批量测试使用公用图，SerpApi 使用面板内的图片 URL。</p>
           <input type="file" id="shared-image" class="file-control" accept="image/*">
+          <div class="form-actions">
+            <button id="test-selected" type="button" class="primary" disabled>测试所选</button>
+          </div>
         </div>
         <div id="engine-list" class="engine-list"></div>
       </section>
@@ -181,9 +184,12 @@
           </details>
         </div>
       </details>
-      <label class="engine-switch">
-        <input type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span>
-      </label>
+      <div class="engine-actions">
+        <label class="check-label test-select"><input type="checkbox">待测</label>
+        <label class="engine-switch">
+          <input type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span>
+        </label>
+      </div>
     </article>
   </template>
 </body>

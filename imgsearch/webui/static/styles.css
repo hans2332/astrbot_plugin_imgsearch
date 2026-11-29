@@ -150,6 +150,7 @@ textarea { resize: vertical; }
 .hint { color: var(--muted); font-size: .86rem; }
 .engine-list, .stack { display: grid; gap: .65rem; }
 .engine-card { position: relative; background: var(--paper); border: 1px solid var(--line); border-radius: .68rem; min-width: 0; }
+.engine-card > details > summary { padding-inline-end: 8.5rem; }
 summary {
   display: flex;
   align-items: center;
@@ -175,10 +176,24 @@ summary:hover { background: #f5faf7; }
 }
 details[open] > summary .arrow { transform: rotate(135deg); }
 .engine-name { font-weight: 740; overflow-wrap: anywhere; }
-.engine-switch {
+.engine-actions {
   position: absolute;
   right: .92rem;
   top: .9rem;
+  display: flex;
+  align-items: center;
+  gap: .72rem;
+}
+.engine-actions .test-select {
+  min-height: 1.8rem;
+  gap: .28rem;
+  font-size: .85rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+.test-select input { margin: 0; }
+.engine-switch {
+  position: relative;
   display: inline-flex;
   gap: .3rem;
   align-items: center;
