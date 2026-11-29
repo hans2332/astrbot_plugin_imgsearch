@@ -86,8 +86,8 @@
         "type": "bool",
         "default": false
       },
-      "google_lens": {
-        "description": "Google Lens",
+      "serpapi": {
+        "description": "SerpApi",
         "type": "bool",
         "default": false
       },
@@ -152,8 +152,8 @@
         "type": "list",
         "default": []
       },
-      "google_lens": {
-        "description": "Google Lens",
+      "serpapi": {
+        "description": "SerpApi",
         "type": "list",
         "default": []
       },
@@ -244,12 +244,12 @@
           }
         }
       },
-      "google_lens": {
-        "description": "Google Lens",
+      "serpapi": {
+        "description": "SerpApi",
         "type": "object",
         "items": {
-          "cookie": {
-            "description": "Google Lens Cookie",
+          "api_key": {
+            "description": "SerpApi API key（必填）",
             "type": "string",
             "default": "",
             "obfuscated": true

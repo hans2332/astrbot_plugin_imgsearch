@@ -167,7 +167,8 @@
           </form>
           <form class="test-form separated">
             <h3>单引擎测试</h3>
-            <label>临时更换测试图 <input type="file" name="image" class="file-control" accept="image/*"></label>
+            <label class="test-file">临时更换测试图 <input type="file" name="image" class="file-control" accept="image/*"></label>
+            <label class="test-url" hidden>公开测试图片 URL <input type="url" name="image_url" placeholder="https://"></label>
             <div class="form-actions"><button type="submit" class="primary">测试此引擎</button></div>
             <div class="test-result" role="status" hidden></div>
           </form>

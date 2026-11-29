@@ -142,6 +142,55 @@ def test_load_and_register(runtime):
     assert set(instance.config["credentials"]["ascii2d"]) == {"_session_id", "cf_clearance"}
 
 
+def test_serpapi_receives_only_verified_qq_image_urls(runtime, adapters, monkeypatch, tmp_path):
+    from astrbot.api.message_components import Image, Reply
+
+    instance, _ = runtime
+    monkeypatch.setitem(instance.config, "engine_enabled", {"serpapi": True})
+    monkeypatch.setitem(instance.config, "credentials", {"serpapi": {"api_key": "fixture-key"}})
+    url = "https://multimedia.nt.qq.com.cn/download?file=image&token=fixture"
+    image = sample()
+    local = tmp_path / "image.png"
+    local.write_bytes(image)
+    other = tmp_path / "other.png"
+    other.write_bytes(sample([[x * 20 for x in range(9)]] * 8))
+    searches = []
+    client_class = httpx.AsyncClient
+
+    def mock(request):
+        if request.url == url:
+            return httpx.Response(200, content=image)
+        assert request.url.host == "serpapi.com"
+        searches.append(request.url.params["image_url"])
+        return httpx.Response(200, json={
+            "image_results": [{"title": "候选网页", "link": "https://result.example/page"}],
+        })
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
+        transport=httpx.MockTransport(mock), **options
+    ))
+
+    async def scenario():
+        group = adapters("搜图 SerpApi", Image("onebot-file-id", url=url))
+        await instance.on_image_search_message(group)
+        assert "候选网页" in node_texts(group)[1]
+        private = adapters(
+            "搜图 serpapi",
+            Reply(id=42, chain=[Image("onebot-file-id", url=url, path=str(local))]),
+            group=None,
+        )
+        await instance.on_image_search_message(private)
+        assert "候选网页" in node_texts(private, group=False)[1]
+        assert searches == [url, url]
+
+        mismatch = adapters("搜图 SerpApi", Image("onebot-file-id", url=url, path=str(other)))
+        await instance.on_image_search_message(mismatch)
+        assert "不一致" in plain_text(mismatch.bot.send_group_msg)
+        assert searches == [url, url]
+
+    asyncio.run(scenario())
+
+
 def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
     from astrbot.api.message_components import Image
     from astrbot.core.star.star_handler import star_handlers_registry

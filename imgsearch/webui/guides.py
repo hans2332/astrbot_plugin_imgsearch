@@ -4,6 +4,7 @@ REQUIRED_FIELDS = {
     "saucenao": ("api_key",),
     "ascii2d": ("_session_id",),
     "ehentai": ("ipb_member_id", "ipb_pass_hash"),
+    "serpapi": ("api_key",),
 }
 
 GUIDES = {
@@ -35,11 +36,11 @@ GUIDES = {
     },
     "tineye": {"url": "https://tineye.com/", "steps": ["免凭据，启用后可直接使用。"]},
     "yandex": {"url": "https://yandex.com/images", "steps": ["免凭据，启用后可直接使用。"]},
-    "google_lens": {
-        "url": "https://lens.google.com/",
+    "serpapi": {
+        "url": "https://serpapi.com/manage-api-key",
         "steps": [
-            "可直接使用。已有 Google 网页会话时，可选填该会话发送给 Lens 的 Cookie。",
-            "在浏览器开发者工具的网络面板查看自己访问 Lens 的请求，复制 Cookie 请求头的值并填入 cookie。",
+            "注册并登录 SerpApi，在 API Key 页面复制密钥，填入 api_key 后启用引擎。",
+            "通过 Google Reverse Image API 搜索，需要 SerpApi 可访问的图片 URL。",
         ],
     },
     "baidu": {"url": "https://graph.baidu.com/", "steps": ["免凭据，启用后可直接使用。"]},

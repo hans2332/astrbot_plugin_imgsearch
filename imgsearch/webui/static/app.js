@@ -350,21 +350,33 @@ function mountEngine(engine) {
   });
 
   const test = card.querySelector(".test-form");
+  test.querySelector(".test-file").hidden = engine.requires_image_url;
+  test.querySelector(".test-url").hidden = !engine.requires_image_url;
   test.addEventListener("submit", (event) => {
     event.preventDefault();
-    const image = control(test, "image").files[0] || byId("shared-image").files[0];
-    if (!image) {
-      toast("请先选择公用测试图或此引擎的测试图。", "warning");
-      return;
-    }
-    if (image.size > 20 * 1024 * 1024) {
-      toast("测试图片不能超过 20 MiB。", "error");
-      return;
+    let payload;
+    if (engine.requires_image_url) {
+      const imageUrl = control(test, "image_url").value.trim();
+      if (!imageUrl) {
+        toast("请填写可公开访问的测试图片 URL。", "warning");
+        return;
+      }
+      payload = {image_url: imageUrl};
+    } else {
+      payload = control(test, "image").files[0] || byId("shared-image").files[0];
+      if (!payload) {
+        toast("请先选择公用测试图或此引擎的测试图。", "warning");
+        return;
+      }
+      if (payload.size > 20 * 1024 * 1024) {
+        toast("测试图片不能超过 20 MiB。", "error");
+        return;
+      }
     }
     withButton(event.submitter, "测试中…", async () => {
       const bar = test.querySelector(".test-result");
       bar.hidden = true;
-      const outcome = await request(enginePath(row.id) + "/test", "POST", image);
+      const outcome = await request(enginePath(row.id) + "/test", "POST", payload);
       const passed = outcome.status === "success";
       const status = textNode("span");
       badge(status, passed ? "成功" : "失败", passed ? "ok" : "error");
