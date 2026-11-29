@@ -13,7 +13,7 @@ from .guides import GUIDES, REQUIRED_FIELDS
 
 GLOBAL_KEYS = {
     "trigger_words", "default_engines", "llm_tool_enabled", "session_timeout_seconds",
-    "engine_timeout_seconds", "image_similarity_threshold", "proxy", "webui",
+    "engine_timeout_seconds", "image_similarity_threshold", "proxy", "webui", "imgbb_api_key",
 }
 
 
@@ -61,6 +61,7 @@ def public_state(config: Mapping, registry: EngineRegistry, active_binding: tupl
         "engine_timeout_seconds": config.get("engine_timeout_seconds", 25),
         "image_similarity_threshold": config.get("image_similarity_threshold", 0.9),
         "proxy_set": bool(config.get("proxy")),
+        "imgbb_api_key_set": bool(config.get("imgbb_api_key")),
         "webui": {"host": webui.get("host", "127.0.0.1"), "port": webui.get("port", 8765)},
     }
     binding = {"host": active_binding[0], "port": active_binding[1]} if active_binding else None
@@ -151,6 +152,10 @@ def global_patch(config: Mapping, registry: EngineRegistry, payload: dict) -> tu
             patch[key] = value
         elif key == "proxy":
             patch[key] = _proxy(value)
+        elif key == "imgbb_api_key":
+            if not isinstance(value, str) or any(ord(char) < 32 for char in value):
+                raise ConfigError("imgbb API key 应为单行文本。")
+            patch[key] = value.strip()
         elif key == "webui":
             _check_keys(value, {"host", "port"})
             current = config.get("webui", {})

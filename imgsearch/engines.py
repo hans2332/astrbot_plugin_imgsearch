@@ -141,11 +141,12 @@ async def search_engines(
     credentials: Mapping[str, Mapping[str, str]],
     engine_options: Mapping[str, Mapping[str, object]] | None = None,
     image_host: bool = False,
+    image_host_key: str = "",
 ) -> list[EngineResult]:
     effective = image
     if image_host and not _is_public_url(image.image_url):
         # 只传图床一次：支持链接搜索的引擎共用这条公开链接，不再逐个上传原图。
-        key = credentials.get("serpapi", {}).get("imgbb_api_key", "").strip()
+        key = image_host_key.strip()
         if key and any(getattr(engine, "supports_url_search", False) for engine in engines):
             hosted_url = ""
             try:

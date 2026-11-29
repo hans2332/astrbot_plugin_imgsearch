@@ -131,12 +131,13 @@ def test_serpapi_uploads_to_imgbb_when_no_public_url(runtime, monkeypatch):
         return httpx.Response(400, json={"success": False, "status": 400})
 
     image = module.SearchImage(IMAGE, "image/png", "fixture.png")
-    credentials = {"serpapi": {"api_key": API_KEY, "imgbb_api_key": IMGBB_KEY}}
+    credentials = {"serpapi": {"api_key": API_KEY}}
     monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client_class(
         transport=httpx.MockTransport(mock), **opts
     ))
     result, = asyncio.run(module.search_engines(
-        [engine], image, proxy=None, timeout=1, credentials=credentials, image_host=True,
+        [engine], image, proxy=None, timeout=1, credentials=credentials,
+        image_host=True, image_host_key=IMGBB_KEY,
     ))
     assert result.error is None and result.hits
     assert calls == [("POST", "api.imgbb.com"), ("GET", "serpapi.com")]
@@ -146,12 +147,13 @@ def test_serpapi_uploads_to_imgbb_when_no_public_url(runtime, monkeypatch):
         transport=httpx.MockTransport(failing), **opts
     ))
     result, = asyncio.run(module.search_engines(
-        [engine], image, proxy=None, timeout=1, credentials=credentials, image_host=True,
+        [engine], image, proxy=None, timeout=1, credentials=credentials,
+        image_host=True, image_host_key=IMGBB_KEY,
     ))
     assert result.error == module.EngineFailure.IMAGE_URL.value
     assert calls == [("POST", "api.imgbb.com")]
 
-    # 没填 imgbb 凭据时不发出任何请求，直接报图片地址不可用。
+    # 没填 imgbb key 时不发出任何请求，直接报图片地址不可用。
     calls.clear()
     result, = asyncio.run(module.search_engines(
         [engine], image, proxy=None, timeout=1,

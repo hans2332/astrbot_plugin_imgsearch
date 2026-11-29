@@ -68,8 +68,7 @@ def test_hosted_once_and_shared_with_url_engines(runtime, monkeypatch):
         [url_engine, upload_engine],
         module.SearchImage(IMAGE, "image/png", "fixture.png"),
         proxy=None, timeout=1,
-        credentials={"serpapi": {"imgbb_api_key": IMGBB_KEY}},
-        image_host=True,
+        credentials={}, image_host=True, image_host_key=IMGBB_KEY,
     ))
     assert calls == ["api.imgbb.com"]  # 两个引擎只触发一次图床上传
     assert url_engine.seen_urls == [HOSTED]
@@ -83,11 +82,11 @@ def test_no_hosting_without_key_or_when_disabled(runtime, monkeypatch):
     calls = []
     patch_transport(monkeypatch, imgbb_handler(calls))
     image = module.SearchImage(IMAGE, "image/png", "fixture.png")
-    for credentials, enabled in (({"serpapi": {"imgbb_api_key": IMGBB_KEY}}, False), ({}, True)):
+    for key, enabled in ((IMGBB_KEY, False), ("", True)):
         engine = StubEngine("urlstub", url_capable=True)
         result, = asyncio.run(module.search_engines(
             [engine], image, proxy=None, timeout=1,
-            credentials=credentials, image_host=enabled,
+            credentials={}, image_host=enabled, image_host_key=key,
         ))
         assert result.error is None and engine.seen_urls == [None]
     assert calls == []
@@ -101,7 +100,7 @@ def test_existing_public_url_skips_hosting(runtime, monkeypatch):
     image = module.SearchImage(IMAGE, "image/png", "fixture.png", image_url=SOURCE_URL)
     result, = asyncio.run(module.search_engines(
         [engine], image, proxy=None, timeout=1,
-        credentials={"serpapi": {"imgbb_api_key": IMGBB_KEY}}, image_host=True,
+        credentials={}, image_host=True, image_host_key=IMGBB_KEY,
     ))
     assert result.error is None and engine.seen_urls == [SOURCE_URL] and calls == []
 

@@ -91,6 +91,10 @@
             <input id="proxy" name="proxy" type="password" placeholder="留空保持不变" autocomplete="new-password" aria-describedby="proxy-hint">
             <p id="proxy-hint" class="hint">支持 HTTP 和 SOCKS5。未设置时直连。</p>
             <label class="check-label"><input type="checkbox" name="clear_proxy">清除代理，改为直连</label>
+            <label for="imgbb-api-key">imgbb 图床 API key <span id="imgbb-status" class="badge"></span></label>
+            <input id="imgbb-api-key" name="imgbb_api_key" type="password" placeholder="留空保持不变" autocomplete="new-password" aria-describedby="imgbb-hint">
+            <p id="imgbb-hint" class="hint">在 imgbb.com 注册后于 api.imgbb.com 获取。设置后搜图先传图床一次，支持链接搜索的引擎直接用链接搜；未设置时各引擎直传原图。</p>
+            <label class="check-label"><input type="checkbox" name="clear_imgbb_api_key">清除 imgbb 图床 API key</label>
             <label for="engine-timeout">每引擎独立超时（秒）</label>
             <input id="engine-timeout" name="engine_timeout_seconds" type="number" min="1" step="1" required>
           </section>

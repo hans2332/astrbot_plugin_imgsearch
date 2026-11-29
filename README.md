@@ -27,7 +27,8 @@
 | `image_context_ttl_seconds` | `0` | 会话图片上下文保留时长（秒），0 表示不过期 |
 | `image_context_max_sessions` | `200` | 最多保留图片上下文的会话数，超出时淘汰最久未用的会话 |
 | `tracemoe_cut_borders` | `true` | TraceMoe 搜索前裁去截图黑边，提高带黑边截图的命中率 |
-| `image_host_enabled` | `true` | 搜图前先把图片上传到 imgbb 图床（链接公开，1 小时后自动删除），支持链接搜索的引擎直接用链接搜索、免逐个上传原图；需在 SerpApi 凭据中填 `imgbb_api_key` |
+| `image_host_enabled` | `true` | 搜图前先把图片上传到 imgbb 图床（链接公开，1 小时后自动删除），支持链接搜索的引擎直接用链接搜索、免逐个上传原图；需在全局配置中填 `imgbb_api_key` |
+| `imgbb_api_key` | （空） | imgbb 图床 API key（选填），供所有支持链接搜索的引擎共用 |
 | `proxy` | 空 | 引擎请求的代理地址，留空直连 |
 
 代理可填 `http://proxy:7890` 或 `socks5://proxy:1080`，其中主机名和端口换成 AstrBot 容器可访问的地址。容器内的 `127.0.0.1` 指向该容器自身。在插件 WebUI 保存新代理时，空输入保留原设置，勾选「清除代理，改为直连」可切回直连。字段完整定义见 [_conf_schema.json](_conf_schema.json)。
@@ -65,7 +66,7 @@ SerpApi 默认停用。升级后，在「引擎管理 → SerpApi」填入 API k
 
 SerpApi 将校验过的图片 URL 作为 `image_url` 提交给 Google Reverse Image API。QQ 地址需要能被 SerpApi 访问。[SerpApi 接口说明](https://serpapi.com/google-reverse-image)
 
-图片没有公开链接时（例如本地文件），插件会先把图片上传一次到图床 [imgbb](https://api.imgbb.com)（链接公开，1 小时后自动删除；需先在 SerpApi 的凭据中填入免费申请的 `imgbb_api_key`），之后 SauceNAO、TraceMoe、IQDB、AnimeTrace、SerpApi 直接用这条链接搜索，不再逐个上传原图，慢出口下明显更快；Yandex 与 E-Hentai 不支持链接搜索，仍走文件上传。某个引擎用链接搜索失败时会自动回退到文件直传。不需要图床中转时可在配置中关闭 `image_host_enabled`。
+图片没有公开链接时（例如本地文件），插件会先把图片上传一次到图床 [imgbb](https://api.imgbb.com)（链接公开，1 小时后自动删除；需先在全局配置中填入免费申请的 `imgbb_api_key`），之后 SauceNAO、TraceMoe、IQDB、AnimeTrace、SerpApi 直接用这条链接搜索，不再逐个上传原图，慢出口下明显更快；Yandex 与 E-Hentai 不支持链接搜索，仍走文件上传。某个引擎用链接搜索失败时会自动回退到文件直传。不需要图床中转时可在配置中关闭 `image_host_enabled`。
 
 结论采用符合来源条件的 SauceNAO Pixiv 作品或 TraceMoe AniList 条目。其余命中显示为候选，供打开链接核实。
 

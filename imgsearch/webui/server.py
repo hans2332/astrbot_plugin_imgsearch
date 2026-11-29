@@ -275,6 +275,7 @@ class WebUI:
                     "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
                 },
                 image_host=bool(self.config.get("image_host_enabled", True)),
+                image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
             )
             success = result.error is None
             summary = result.error or (
