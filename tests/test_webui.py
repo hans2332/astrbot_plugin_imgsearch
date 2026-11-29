@@ -8,6 +8,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from aiohttp.test_utils import make_mocked_request
 from PIL import Image
@@ -373,5 +374,46 @@ def test_engine_test_shares_dispatch_and_only_returns_summary(plugin):
         broken = await client.ok("POST", "/api/engines/fixture/test", b"broken")
         assert broken["status"] == "failure" and "解码" in broken["summary"]
         assert len(calls) == 3
+
+    asyncio.run(scenario())
+
+
+def test_serpapi_url_test_and_write_only_key(plugin, monkeypatch):
+    url = "https://public.example/image.png"
+    key = "fixture-private-serpapi-key"
+    calls = []
+    client_class = httpx.AsyncClient
+
+    def mock(request):
+        calls.append(request)
+        assert request.url.host == "serpapi.com"
+        assert request.url.params["image_url"] == url and request.url.params["api_key"] == key
+        return httpx.Response(200, json={
+            "image_results": [{"title": "private-title", "link": "https://private.example/result"}],
+        })
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
+        transport=httpx.MockTransport(mock), **options
+    ))
+
+    async def scenario():
+        client = ApiClient(plugin.webui)
+        path = "/api/engines/serpapi"
+        body = {"image_url": url}
+        assert (await client.send("POST", path + "/test", body))[0].status == 401
+        _, state = await client.login()
+        engine = engine_state(state, "serpapi")
+        assert engine["requires_image_url"] and engine["credential_state"] == "missing"
+        assert not engine_state(state, "iqdb")["requires_image_url"]
+        assert all(row["id"] != "google_lens" for row in state["engines"])
+        state = await client.ok("PATCH", path, {"credentials": {"api_key": key}})
+        assert engine_state(state, "serpapi")["credential_state"] == "ready"
+        assert key not in json.dumps(state)
+        assert (await client.send("POST", path + "/test", image_bytes()))[0].status == 415
+        assert calls == []
+        result = await client.ok("POST", path + "/test", body)
+        assert result["status"] == "success" and len(calls) == 1
+        assert set(result) == {"status", "elapsed_ms", "summary"}
+        assert all(value not in json.dumps(result) for value in ("private-title", url, key))
 
     asyncio.run(scenario())

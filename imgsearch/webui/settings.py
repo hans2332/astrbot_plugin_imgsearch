@@ -43,6 +43,7 @@ def public_state(config: Mapping, registry: EngineRegistry, active_binding: tupl
             "name": engine.name,
             "enabled": switches.get(engine.id, True),
             "aliases": list(aliases.get(engine.id, [])),
+            "requires_image_url": getattr(engine, "requires_image_url", False),
             "credential_state": "ready" if ready else "missing" if definitions else "none",
             "fields": [
                 {"key": key, "label": info.get("description", key), "configured": flags[key]}

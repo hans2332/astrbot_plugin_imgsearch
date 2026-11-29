@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -138,4 +138,10 @@ async def verified_image(attachment: Attachment, reference: int, threshold: floa
         raise ImageError(
             f"待搜索图片与参考图片不一致（{similarity:.1%}，阈值 {threshold:.1%}），请重新发送图片。"
         )
-    return image
+    # 待搜图为本地文件时，也可使用已与它比对过的附件地址。
+    image_url = next(
+        (value for value in (attachment.candidate, attachment.reference)
+         if value.startswith(("https://", "http://"))),
+        None,
+    )
+    return replace(image, image_url=image_url) if image_url else image

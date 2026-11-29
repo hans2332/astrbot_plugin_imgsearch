@@ -16,6 +16,7 @@ class SearchImage:
     content: bytes
     media_type: str
     filename: str
+    image_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,7 @@ class EngineFailure(Enum):
     CREDENTIALS = "凭据缺失或无效"
     SESSION = "网页会话已失效或需要登录"
     IMAGE = "引擎不接受此图片或其参数"
+    IMAGE_URL = "引擎无法使用此图片地址，需要可公开访问的图片链接"
     UNAVAILABLE = "引擎繁忙或维护中"
     RATE_LIMIT = "请求额度或频率受限"
     RESPONSE = "无法解析引擎响应"

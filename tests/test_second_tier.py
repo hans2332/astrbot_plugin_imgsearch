@@ -12,12 +12,10 @@ from engine_fixtures import IMAGE, check_upload
 
 FIXTURES = Path(__file__).parent / "fixtures" / "engines"
 MODULE = "data.plugins.astrbot_plugin_imgsearch.imgsearch.engines"
-ENGINES = ("tineye", "yandex", "google_lens", "baidu", "sogou", "so360")
-COOKIE = "NID=fixture-lens; SOCS=fixture=="
+ENGINES = ("tineye", "yandex", "baidu", "sogou", "so360")
 HOSTS = {
     "tineye": "tineye.com",
     "yandex": "yandex.com",
-    "google_lens": "lens.google.com",
     "baidu": "graph.baidu.com",
     "sogou": "pic.sogou.com",
     "so360": "st.so.com",
@@ -25,21 +23,16 @@ HOSTS = {
 
 
 class WebScenario:
-    def __init__(self, engine_id, scenario, cookie):
+    def __init__(self, engine_id, scenario):
         self.engine_id = engine_id
         self.scenario = scenario
-        self.cookie = cookie
         self.fixture = json.loads((FIXTURES / f"{engine_id}.json").read_text(encoding="utf-8"))
         self.requests = []
 
     def __call__(self, request):
         self.requests.append(request)
-        allowed = {HOSTS[self.engine_id]}
-        if self.engine_id == "google_lens":
-            allowed.add("www.google.com")
-        assert request.url.host in allowed and request.url.scheme == "https"
-        expected_cookies = self.cookie if self.engine_id == "google_lens" else ""
-        assert request.headers.get("cookie", "") == expected_cookies
+        assert request.url.host == HOSTS[self.engine_id] and request.url.scheme == "https"
+        assert "cookie" not in request.headers
         return getattr(self, self.engine_id)(request)
 
     @staticmethod
@@ -107,27 +100,6 @@ class WebScenario:
             return self.answer(self.fixture[key])
         return self.result()
 
-    def google_lens(self, request):
-        if request.url.host == "lens.google.com" and request.url.path == "/v3/upload":
-            assert request.headers["origin"] == "https://www.google.com"
-            assert request.headers["referer"] == "https://www.google.com/"
-            assert request.url.params["hl"] == "en"
-            check_upload(request, "encoded_image")
-            redirects = {
-                "captcha_redirect": "https://www.google.com/sorry/index",
-                "consent": "https://consent.google.com/m",
-                "foreign": "https://www.google.com.untrusted.invalid/search",
-            }
-            return self.redirect(redirects.get(self.scenario, self.fixture["result"]))
-        assert request.method == "GET" and request.url.path == "/search"
-        if request.url.host == "lens.google.com":
-            assert request.url.params["p"] == "fixture"
-            if self.scenario == "hit":
-                return self.answer(self.fixture["tabs"])
-        else:
-            assert dict(request.url.params) == {"vsrid": "fixture", "udm": "44"}
-        return self.result()
-
     def baidu(self, request):
         if request.url.path == "/upload":
             assert request.headers["referer"] == "https://graph.baidu.com/pcpage/index?tpl_from=pc"
@@ -163,12 +135,12 @@ class WebScenario:
         return self.result()
 
 
-def run_search(runtime, monkeypatch, engine_id, scenario, cookie=COOKIE, image=IMAGE):
+def run_search(runtime, monkeypatch, engine_id, scenario, image=IMAGE):
     instance, _ = runtime
     engine = instance.engines.get(engine_id)
     assert engine and engine.id == engine_id
     module = importlib.import_module(MODULE)
-    mock = WebScenario(engine_id, scenario, cookie)
+    mock = WebScenario(engine_id, scenario)
     client_class = httpx.AsyncClient
 
     def make_client(**options):
@@ -176,10 +148,9 @@ def run_search(runtime, monkeypatch, engine_id, scenario, cookie=COOKIE, image=I
         return client_class(transport=httpx.MockTransport(mock), **options)
 
     monkeypatch.setattr(httpx, "AsyncClient", make_client)
-    credentials = {"google_lens": {"cookie": cookie}} if cookie else {}
     result, = asyncio.run(module.search_engines(
         [engine], module.SearchImage(image, "image/png", "fixture.png"),
-        proxy=None, timeout=1, credentials=credentials,
+        proxy=None, timeout=1, credentials={},
     ))
     return result, mock.requests
 
@@ -215,25 +186,7 @@ def test_web_failure_stays_distinct(runtime, monkeypatch, engine, scenario, reas
     result, requests = run_search(runtime, monkeypatch, engine, scenario)
     assert requests and result.hits == ()
     assert result.error == module.EngineFailure[reason].value
-    assert result.error in caplog.text and "fixture-lens" not in caplog.text
-
-
-@pytest.mark.parametrize(("scenario", "reason"), [
-    ("captcha_redirect", "CAPTCHA"), ("consent", "SESSION"), ("foreign", "ACCESS"),
-])
-def test_google_gate_redirect_never_transmits_cookies_to_target(
-    runtime, monkeypatch, scenario, reason
-):
-    module = importlib.import_module(MODULE)
-    result, requests = run_search(runtime, monkeypatch, "google_lens", scenario)
-    assert result.error == module.EngineFailure[reason].value
-    assert len(requests) == 1
-
-
-def test_google_lens_can_search_without_cookie(runtime, monkeypatch):
-    result, requests = run_search(runtime, monkeypatch, "google_lens", "hit", cookie="")
-    assert result.hits and result.error is None
-    assert len(requests) == 3
+    assert result.error in caplog.text
 
 
 @pytest.mark.parametrize(("engine", "scenario"), [
@@ -262,9 +215,14 @@ def test_360_oversize_is_not_uploaded(runtime, monkeypatch):
     assert not requests and result.error == module.EngineFailure.IMAGE.value
 
 
-def test_second_tier_uses_existing_ids_and_no_new_credentials(runtime):
+def test_second_tier_configuration(runtime):
     instance, _ = runtime
-    assert [engine.id for engine in instance.engines.enabled({})][-len(ENGINES):] == list(ENGINES)
-    assert all(not instance.config["engine_enabled"][engine] for engine in ENGINES)
-    assert set(instance.config["credentials"]).intersection(ENGINES) == {"google_lens"}
-    assert instance.config["credentials"]["google_lens"] == {"cookie": ""}
+    second_tier = ("tineye", "yandex", "serpapi", "baidu", "sogou", "so360")
+    assert [engine.id for engine in instance.engines.enabled({})][-6:] == list(second_tier)
+    assert all(not instance.config["engine_enabled"][engine] for engine in second_tier)
+    assert set(instance.config["credentials"]).intersection(second_tier) == {"serpapi"}
+    assert instance.config["credentials"]["serpapi"] == {"api_key": ""}
+    assert instance.engines.get("google_lens") is None
+    assert all("google_lens" not in instance.config[key] for key in (
+        "credentials", "engine_enabled", "engine_aliases",
+    ))

@@ -55,7 +55,7 @@
 
 - [x] **4.1　TinEye。** 接入图片搜索并解析首条匹配。[官网](https://tineye.com/)
 - [x] **4.2　Yandex Images。** 接入图片提交和结果页流程。[官网](https://yandex.com/images)
-- [x] **4.3　Google Lens。** 接入图片搜索，支持单独配置 Google Cookie。[官网](https://lens.google.com/)
+- [x] **4.3　SerpApi。** 接入 Google Reverse Image API，通过 API key 鉴权。提交已校验的图片 URL，区分鉴权、额度、图片地址及接口响应失败。[接口文档](https://serpapi.com/google-reverse-image)
 - [x] **4.4　百度识图。** 接入图片提交和结果解析。[官网](https://graph.baidu.com/)
 - [x] **4.5　搜狗图片。** 接入图片提交和结果解析。[官网](https://pic.sogou.com/)
 - [x] **4.6　360 识图。** 接入图片提交和结果解析。[官网](https://st.so.com/)
@@ -117,7 +117,7 @@
 | `ehentai` | | | | |
 | `tineye` | | | | |
 | `yandex` | | | | |
-| `google_lens` | | | | |
+| `serpapi` | | | | |
 | `baidu` | | | | |
 | `sogou` | | | | |
 | `so360` | | | | |

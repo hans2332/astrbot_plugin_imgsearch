@@ -8,7 +8,7 @@ from pathlib import Path
 from aiohttp import web
 from astrbot.api import AstrBotConfig, logger
 
-from ..engines import EngineRegistry, search_engines
+from ..engines import EngineRegistry, SearchImage, search_engines
 from ..images import MAX_IMAGE_BYTES, ImageError, inspect_image
 from .auth import COOKIE, SESSION_AGE, LoginState, hash_password, password_matches
 from .settings import ConfigError, engine_patch, global_patch, public_state
@@ -251,8 +251,16 @@ class WebUI:
         start = time.monotonic()
         success = False
         try:
-            content = await request.read()
-            image, _ = await inspect_image(content, "测试图片")
+            if getattr(engine, "requires_image_url", False):
+                payload = await json_body(request)
+                url = payload.get("image_url")
+                if not isinstance(url, str) or not url.strip():
+                    raise ApiError("请填写可公开访问的测试图片 URL。")
+                # URL 由引擎检查并转交 SerpApi，WebUI 不下载该地址。
+                image = SearchImage(b"", "", "", image_url=url)
+            else:
+                content = await request.read()
+                image, _ = await inspect_image(content, "测试图片")
         except web.HTTPRequestEntityTooLarge:
             summary = "测试图片不能超过 20 MiB。"
         except ImageError as exc:

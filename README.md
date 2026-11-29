@@ -40,10 +40,12 @@
 | E-Hentai | `ehentai` | 必填 `credentials.ehentai.ipb_member_id`、`credentials.ehentai.ipb_pass_hash`，选填 `credentials.ehentai.igneous` |
 | TinEye | `tineye` | 免凭据 |
 | Yandex Images | `yandex` | 免凭据 |
-| Google Lens | `google_lens` | 选填 `credentials.google_lens.cookie` |
+| SerpApi | `serpapi` | 必填 `credentials.serpapi.api_key` |
 | 百度识图 | `baidu` | 免凭据 |
 | 搜狗图片 | `sogou` | 免凭据 |
 | 360 识图 | `so360` | 免凭据 |
+
+SerpApi 默认停用。升级后，在「引擎管理 → SerpApi」填入 API key 并开启引擎。此前为 Google Lens 配置的开关、别名和默认组合需要重新为 `serpapi` 设置。
 
 ## 在 QQ 中搜图
 
@@ -59,6 +61,8 @@
 
 两种入口优先取当前消息的第一张图片，其次取引用消息中的第一张。图片校验低于阈值、参考图不可用或解码失败时，本次搜索会停止。群聊和私聊优先收到一条合并转发，首节点是结论，后续每个参与引擎各占一条，包含该引擎的首条结果、无匹配或失败原因。
 
+SerpApi 将校验过的图片 URL 作为 `image_url` 提交给 Google Reverse Image API。QQ 地址需要能被 SerpApi 访问。只有本地文件、链接已过期或无法被外部访问时，可重新发图或选择支持文件上传的引擎。[SerpApi 接口说明](https://serpapi.com/google-reverse-image)
+
 结论采用符合来源条件的 SauceNAO Pixiv 作品或 TraceMoe AniList 条目。其余命中显示为候选，供打开链接核实。
 
 ## 插件 WebUI
@@ -67,7 +71,7 @@
 2. 保存并重载插件。从可访问监听地址的环境打开 WebUI。默认 `webui.host` 为 `127.0.0.1`，`webui.port` 为 `8765`，同机运行时打开 `http://127.0.0.1:8765/`。Docker 中默认地址只在容器内可达。若从宿主机访问，将插件监听地址设为 `0.0.0.0`，并按实际部署将容器端口映射到宿主机，例如将 `127.0.0.1:8765:8765` 用作宿主机本地映射。
 3. 用刚设置的密码登录。日后可在「全局配置 → WebUI 安全」校验旧密码并更改密码。普通设置保存后即时应用。监听地址和端口保存后，页面仍显示当前绑定，重载插件后再从新地址访问。
 
-- **引擎管理**可编辑别名、即时切换引擎、查看凭据是否已设置及单项清除。凭据输入留空保存时保留原值。顶部可选一张公用测试图，单个面板可用另一张图临时测试，测试只展示状态、耗时和摘要。
+- **引擎管理**可编辑别名、即时切换引擎、查看凭据是否已设置及单项清除。凭据输入留空保存时保留原值。文件型引擎可使用公用测试图或面板内选定的图片，SerpApi 单测在面板内填写公开图片 URL。测试只展示状态、耗时和摘要。
 - **全局配置**可调整触发词、默认组合、LLM 开关、图片阈值、代理、超时与 WebUI 安全设置。
 - **使用教程**按生效配置展示当前用法与已启用引擎。
 
