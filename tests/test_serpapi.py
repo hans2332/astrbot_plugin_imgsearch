@@ -95,3 +95,48 @@ def test_serpapi_failure_stays_distinct(serpapi_search, scenario, status, failur
 def test_serpapi_rejects_missing_key_or_unusable_url_without_request(serpapi_search, options, failure):
     result, count = serpapi_search("visual", **options)
     assert count == 0 and result.error == importlib.import_module(MODULE).EngineFailure[failure].value
+
+
+def test_serpapi_uploads_to_temp_host_when_no_public_url(runtime, monkeypatch):
+    instance, _ = runtime
+    module = importlib.import_module(MODULE)
+    engine = instance.engines.get("serpapi")
+    fixtures = json.loads(FIXTURES.read_text(encoding="utf-8"))
+    hosted = "https://litter.catbox.moe/fixture.png"
+    calls = []
+    client_class = httpx.AsyncClient
+
+    def mock(request):
+        calls.append((request.method, request.url.host))
+        if request.url.host == "litterbox.catbox.moe":
+            assert request.method == "POST"
+            return httpx.Response(200, text=hosted)
+        assert request.url.host == "serpapi.com"
+        assert request.url.params["image_url"] == hosted
+        return httpx.Response(200, json=fixtures["visual"])
+
+    def failing(request):
+        calls.append((request.method, request.url.host))
+        return httpx.Response(500, text="unavailable")
+
+    image = module.SearchImage(IMAGE, "image/png", "fixture.png")
+    options = {"serpapi": {"image_host_fallback": True}}
+    credentials = {"serpapi": {"api_key": API_KEY}}
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client_class(
+        transport=httpx.MockTransport(mock), **opts
+    ))
+    result, = asyncio.run(module.search_engines(
+        [engine], image, proxy=None, timeout=1, credentials=credentials, engine_options=options,
+    ))
+    assert result.error is None and result.hits
+    assert calls == [("POST", "litterbox.catbox.moe"), ("GET", "serpapi.com")]
+
+    calls.clear()
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client_class(
+        transport=httpx.MockTransport(failing), **opts
+    ))
+    result, = asyncio.run(module.search_engines(
+        [engine], image, proxy=None, timeout=1, credentials=credentials, engine_options=options,
+    ))
+    assert result.error == module.EngineFailure.IMAGE_URL.value
+    assert calls == [("POST", "litterbox.catbox.moe")]

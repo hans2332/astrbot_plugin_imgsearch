@@ -5,10 +5,11 @@ from collections.abc import Mapping
 import httpx
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
-from .common import array, check_status, clean_text, json_object, web_url
+from .common import array, check_status, clean_text, image_part, json_object, web_url
 from .web_results import candidate, report_gate_message
 
 ENDPOINT = "https://serpapi.com/search.json"
+TEMP_HOST_API = "https://litterbox.catbox.moe/resources/internals/api.php"
 
 
 class SerpApi:
@@ -24,6 +25,9 @@ class SerpApi:
         if not key:
             raise EngineError(EngineFailure.CREDENTIALS)
         image_url = web_url(image.image_url)
+        if not image_url and options and options.get("image_host_fallback"):
+            # 没有公开链接时先传临时图床（Litterbox，1 小时后自动删除）再搜索。
+            image_url = await _upload_temp_host(image, client)
         if not image_url:
             raise EngineError(EngineFailure.IMAGE_URL)
         response = await client.get(
@@ -57,6 +61,24 @@ class SerpApi:
         if not response.is_success or status not in (None, "Success"):
             raise EngineError(EngineFailure.RESPONSE)
         return _candidates(data)
+
+
+async def _upload_temp_host(image: SearchImage, client: httpx.AsyncClient) -> str:
+    try:
+        response = await client.post(
+            TEMP_HOST_API,
+            data={"reqtype": "fileupload", "time": "1h"},
+            files={"fileToUpload": image_part(image)},
+            follow_redirects=False,
+        )
+    except httpx.HTTPError:
+        return ""
+    if response.status_code != 200:
+        return ""
+    url = web_url(response.text.strip())
+    if not url.startswith("https://") or not httpx.URL(url).host.endswith("catbox.moe"):
+        return ""
+    return url
 
 
 def _raise_api_error(message: str) -> None:

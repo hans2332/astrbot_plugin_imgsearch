@@ -27,6 +27,7 @@
 | `image_context_ttl_seconds` | `0` | 会话图片上下文保留时长（秒），0 表示不过期 |
 | `image_context_max_sessions` | `200` | 最多保留图片上下文的会话数，超出时淘汰最久未用的会话 |
 | `tracemoe_cut_borders` | `true` | TraceMoe 搜索前裁去截图黑边，提高带黑边截图的命中率 |
+| `serpapi_image_host_fallback` | `true` | SerpApi 搜索时图片没有公开链接，先上传到临时图床 Litterbox（链接公开，1 小时后自动删除）再搜索 |
 | `proxy` | 空 | 引擎请求的代理地址，留空直连 |
 
 代理可填 `http://proxy:7890` 或 `socks5://proxy:1080`，其中主机名和端口换成 AstrBot 容器可访问的地址。容器内的 `127.0.0.1` 指向该容器自身。在插件 WebUI 保存新代理时，空输入保留原设置，勾选「清除代理，改为直连」可切回直连。字段完整定义见 [_conf_schema.json](_conf_schema.json)。
@@ -62,7 +63,7 @@ SerpApi 默认停用。升级后，在「引擎管理 → SerpApi」填入 API k
 
 两种入口优先取当前消息的第一张图片，其次取引用消息中的第一张，再次取会话图片上下文中最近的一张。图片校验低于阈值、参考图不可用或解码失败时，本次搜索会停止。群聊和私聊优先收到一条合并转发，首节点是结论，后续每个参与引擎各占一条，包含该引擎的首条结果、无匹配或失败原因。
 
-SerpApi 将校验过的图片 URL 作为 `image_url` 提交给 Google Reverse Image API。QQ 地址需要能被 SerpApi 访问。只有本地文件、链接已过期或无法被外部访问时，可重新发图或选择支持文件上传的引擎。[SerpApi 接口说明](https://serpapi.com/google-reverse-image)
+SerpApi 将校验过的图片 URL 作为 `image_url` 提交给 Google Reverse Image API。QQ 地址需要能被 SerpApi 访问。图片只有本地文件、没有公开链接时，插件会先把图片上传到临时图床 [Litterbox](https://litterbox.catbox.moe)（Catbox 的临时服务，链接公开，1 小时后自动删除）再提交搜索；不需要时可在配置中关闭 `serpapi_image_host_fallback`，或选择支持文件上传的引擎。[SerpApi 接口说明](https://serpapi.com/google-reverse-image)
 
 结论采用符合来源条件的 SauceNAO Pixiv 作品或 TraceMoe AniList 条目。其余命中显示为候选，供打开链接核实。
 

@@ -60,8 +60,11 @@ class WebScenario:
                 return self.answer("Method not allowed", 405)
             return self.answer(self.fixture["upload"])
         assert request.url.path == "/images/search" and request.url.params["cbir_id"] == "fixture/image"
-        if self.scenario in {"hit", "apphost_fallback"}:
-            key = "hit" if request.url.params.get("tab") == "sites" else "tabs"
+        if self.scenario in {"hit", "apphost_fallback", "hit_image_first"}:
+            if request.url.params.get("tab") == "sites":
+                key = "hit_image_first" if self.scenario == "hit_image_first" else "hit"
+            else:
+                key = "tabs"
             return self.answer(self.fixture[key])
         return self.result()
 
@@ -104,6 +107,16 @@ def test_confirmed_empty_result(runtime, monkeypatch):
     result, requests = run_search(runtime, monkeypatch, "empty")
     assert requests and result.hits == ()
     assert result.error is None
+
+
+def test_sites_prefer_page_link_over_image_link(runtime, monkeypatch):
+    result, _ = run_search(runtime, monkeypatch, "hit_image_first")
+    assert result.error is None
+    assert [hit.url for hit in result.hits] == [
+        "https://first.example/article", "https://second.example/article",
+    ]
+    assert result.hits[0].title == "第一个网页"
+    assert result.hits[0].thumbnail == "https://first.example/thumb.png"
 
 
 @pytest.mark.parametrize(("scenario", "reason"), [

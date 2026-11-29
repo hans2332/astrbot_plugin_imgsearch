@@ -61,6 +61,11 @@
     "type": "bool",
     "default": true
   },
+  "serpapi_image_host_fallback": {
+    "description": "SerpApi 搜索时图片没有公开链接，先上传到临时图床 Litterbox（链接公开，1 小时后自动删除）再搜索",
+    "type": "bool",
+    "default": true
+  },
   "proxy": {
     "description": "引擎代理（HTTP 或 SOCKS5，留空直连）",
     "type": "string",
