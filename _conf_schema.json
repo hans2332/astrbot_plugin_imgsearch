@@ -61,10 +61,16 @@
     "type": "bool",
     "default": true
   },
-  "serpapi_image_host_fallback": {
-    "description": "SerpApi 搜索时图片没有公开链接，先上传到 imgbb 图床（链接公开，1 小时后自动删除，需在 SerpApi 凭据中填 imgbb_api_key）再搜索",
+  "image_host_enabled": {
+    "description": "搜图前先把图片上传到 imgbb 图床（链接公开，1 小时后自动删除），支持链接搜索的引擎直接用链接搜索、免逐个上传原图（省服务器出口带宽）；需在全局配置中填 imgbb_api_key",
     "type": "bool",
     "default": true
+  },
+  "imgbb_api_key": {
+    "description": "imgbb 图床 API key（选填）：在 imgbb.com 注册后于 api.imgbb.com 获取；供所有支持链接搜索的引擎共用",
+    "type": "string",
+    "default": "",
+    "obfuscated": true
   },
   "proxy": {
     "description": "引擎代理（HTTP 或 SOCKS5，留空直连）",
@@ -212,12 +218,6 @@
         "items": {
           "api_key": {
             "description": "SerpApi API key（必填）",
-            "type": "string",
-            "default": "",
-            "obfuscated": true
-          },
-          "imgbb_api_key": {
-            "description": "imgbb API key（选填，无公开图片链接时经 imgbb 中转）",
             "type": "string",
             "default": "",
             "obfuscated": true

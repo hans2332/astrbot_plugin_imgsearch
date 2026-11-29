@@ -252,6 +252,11 @@ def test_alias_switch_and_global_config_apply_to_active_plugin(plugin):
         assert saved(plugin)["proxy"] == "socks5://fixture.invalid:1080"
         data = await client.ok("PATCH", "/api/config", {"proxy": ""})
         assert not data["config"]["proxy_set"] and not data["restart_required"]
+        data = await client.ok("PATCH", "/api/config", {"imgbb_api_key": "fixture-imgbb-key"})
+        assert data["config"]["imgbb_api_key_set"]
+        assert saved(plugin)["imgbb_api_key"] == "fixture-imgbb-key"
+        data = await client.ok("PATCH", "/api/config", {"imgbb_api_key": ""})
+        assert not data["config"]["imgbb_api_key_set"]
 
     asyncio.run(scenario())
 

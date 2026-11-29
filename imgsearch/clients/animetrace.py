@@ -5,22 +5,32 @@ from collections.abc import Mapping
 import httpx
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
-from .common import array, check_status, clean_text, image_part, json_object
+from .common import array, check_status, clean_text, image_part, json_object, web_url
 
 
 class AnimeTrace:
     id = "animetrace"
     name = "AnimeTrace"
+    supports_url_search = True
 
     async def search(
         self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
         options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
-        response = await client.post(
-            "https://api.animetrace.com/v1/search",
-            files={"file": image_part(image)},
-            follow_redirects=False,
-        )
+        image_url = web_url(image.image_url)
+        if image_url:
+            # 官方接口支持 file / url / base64 三选一，链接模式免上传。
+            response = await client.post(
+                "https://api.animetrace.com/v1/search",
+                data={"url": image_url},
+                follow_redirects=False,
+            )
+        else:
+            response = await client.post(
+                "https://api.animetrace.com/v1/search",
+                files={"file": image_part(image)},
+                follow_redirects=False,
+            )
         try:
             payload = json_object(response)
         except EngineError:

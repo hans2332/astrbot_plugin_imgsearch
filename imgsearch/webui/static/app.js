@@ -503,6 +503,8 @@ function fillGlobal(config) {
   for (const [id, {check}] of defaultOptions) check.checked = config.default_engines.includes(id);
   control(globalForm, "proxy").value = "";
   control(globalForm, "clear_proxy").checked = false;
+  control(globalForm, "imgbb_api_key").value = "";
+  control(globalForm, "clear_imgbb_api_key").checked = false;
 }
 
 function fillListener(config) {
@@ -537,6 +539,7 @@ function updateState(data) {
 
   const config = data.config;
   badge(byId("proxy-status"), config.proxy_set ? "已设置" : "直连", config.proxy_set ? "ok" : "off");
+  badge(byId("imgbb-status"), config.imgbb_api_key_set ? "已设置" : "未设置", config.imgbb_api_key_set ? "ok" : "off");
   const notice = byId("pending-binding");
   const binding = data.binding;
   const pending = binding && (binding.host !== config.webui.host || binding.port !== config.webui.port);
@@ -601,6 +604,13 @@ globalForm.addEventListener("submit", (event) => {
     return;
   }
   if (proxy || clearProxy) payload.proxy = proxy;
+  const imgbbKey = control(globalForm, "imgbb_api_key").value.trim();
+  const clearImgbbKey = control(globalForm, "clear_imgbb_api_key").checked;
+  if (imgbbKey && clearImgbbKey) {
+    toast("请在替换 imgbb key 与清除 imgbb key 中选择一项。", "error");
+    return;
+  }
+  if (imgbbKey || clearImgbbKey) payload.imgbb_api_key = imgbbKey;
 
   withButton(event.submitter, "保存中…", async () => {
     const data = await save("/api/config", "PATCH", payload);

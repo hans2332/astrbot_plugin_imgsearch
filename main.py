@@ -165,10 +165,9 @@ class ImgSearchPlugin(Star):
             credentials=self.config.get("credentials", {}),
             engine_options={
                 "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
-                "serpapi": {
-                    "image_host_fallback": bool(self.config.get("serpapi_image_host_fallback", True))
-                },
             },
+            image_host=bool(self.config.get("image_host_enabled", True)),
+            image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
         )
         await send_results(event, results)
 

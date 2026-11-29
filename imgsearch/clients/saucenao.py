@@ -13,6 +13,7 @@ from .common import array, check_status, clean_text, image_part, json_object, si
 class SauceNAO:
     id = "saucenao"
     name = "SauceNAO"
+    supports_url_search = True
 
     async def search(
         self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
@@ -21,12 +22,21 @@ class SauceNAO:
         key = credentials.get("api_key", "").strip()
         if not key:
             raise EngineError(EngineFailure.CREDENTIALS)
-        response = await client.post(
-            "https://saucenao.com/search.php",
-            params={"output_type": 2, "db": 999, "numres": 6, "api_key": key},
-            files={"file": image_part(image)},
-            follow_redirects=False,
-        )
+        params = {"output_type": 2, "db": 999, "numres": 6, "api_key": key}
+        image_url = web_url(image.image_url)
+        if image_url:
+            # 官方 API 支持直接提交图片链接，免上传。
+            params["url"] = image_url
+            response = await client.post(
+                "https://saucenao.com/search.php", params=params, follow_redirects=False,
+            )
+        else:
+            response = await client.post(
+                "https://saucenao.com/search.php",
+                params=params,
+                files={"file": image_part(image)},
+                follow_redirects=False,
+            )
         if response.status_code == 429:
             raise EngineError(EngineFailure.RATE_LIMIT)
         if response.headers.get("cf-mitigated") == "challenge":

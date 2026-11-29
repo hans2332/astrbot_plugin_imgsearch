@@ -31,7 +31,7 @@ GUIDES = {
         "steps": [
             "注册并登录 SerpApi，在 API Key 页面复制密钥，填入 api_key 后启用引擎。",
             "通过 Google Reverse Image API 搜索，需要 SerpApi 可访问的图片 URL。",
-            "图片没有公开链接时需要中转图床：在 imgbb.com 注册后打开 api.imgbb.com，把 API key 填入 imgbb_api_key（选填）。",
+            "图床中转（供所有支持链接搜索的引擎共用）：在 imgbb.com 注册后打开 api.imgbb.com，把 API key 填入全局配置的 imgbb_api_key（选填）。插件会先把图片传到图床，支持链接搜索的引擎直接用链接搜，省带宽。",
         ],
     },
 }
