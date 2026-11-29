@@ -3,6 +3,8 @@
 import asyncio
 import math
 
+import httpx
+
 from astrbot.api import AstrBotConfig, ToolSet, llm_tool
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import ProviderRequest
@@ -169,7 +171,22 @@ class ImgSearchPlugin(Star):
             image_host=bool(self.config.get("image_host_enabled", True)),
             image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
         )
-        await send_results(event, results)
+        await send_results(event, results, fetch_image=self._fetch_thumbnail)
+
+    async def _fetch_thumbnail(self, url: str) -> bytes | None:
+        """下载引擎结果的缩略图供转发节点展示；任何失败都返回 None，只影响展示。"""
+        try:
+            proxy = self.config.get("proxy", "").strip() or None
+            async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
+                response = await asyncio.wait_for(client.get(url), timeout=10)
+            if response.status_code != 200:
+                return None
+            if not response.headers.get("content-type", "").startswith("image/"):
+                return None
+            content = response.content
+            return content if 0 < len(content) <= 2_000_000 else None
+        except Exception:
+            return None
 
     @filter.custom_filter(ImageSearchFilter)
     async def on_image_search_message(self, event: AstrMessageEvent) -> None:
