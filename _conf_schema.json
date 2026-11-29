@@ -1,1 +1,288 @@
-{}
+{
+  "trigger_words": {
+    "description": "搜图触发词",
+    "type": "list",
+    "default": [
+      "以图搜图",
+      "搜图"
+    ]
+  },
+  "default_engines": {
+    "description": "LLM 默认搜索引擎 ID（按结果展示顺序）",
+    "type": "list",
+    "default": [
+      "saucenao",
+      "tracemoe",
+      "iqdb"
+    ]
+  },
+  "llm_tool_enabled": {
+    "description": "启用 LLM 搜图工具",
+    "type": "bool",
+    "default": true
+  },
+  "session_timeout_seconds": {
+    "description": "选择引擎等待时间（秒）",
+    "type": "int",
+    "default": 120
+  },
+  "engine_timeout_seconds": {
+    "description": "单引擎超时（秒）",
+    "type": "int",
+    "default": 25
+  },
+  "image_similarity_threshold": {
+    "description": "图片同一性阈值（0 至 1，越高越严格）",
+    "type": "float",
+    "default": 0.9
+  },
+  "proxy": {
+    "description": "引擎代理（HTTP 或 SOCKS5，留空直连）",
+    "type": "string",
+    "default": "",
+    "obfuscated": true
+  },
+  "engine_enabled": {
+    "description": "引擎开关",
+    "type": "object",
+    "items": {
+      "saucenao": {
+        "description": "SauceNAO",
+        "type": "bool",
+        "default": true
+      },
+      "tracemoe": {
+        "description": "TraceMoe",
+        "type": "bool",
+        "default": true
+      },
+      "ascii2d": {
+        "description": "Ascii2D",
+        "type": "bool",
+        "default": false
+      },
+      "iqdb": {
+        "description": "IQDB",
+        "type": "bool",
+        "default": true
+      },
+      "animetrace": {
+        "description": "AnimeTrace",
+        "type": "bool",
+        "default": false
+      },
+      "ehentai": {
+        "description": "E-Hentai",
+        "type": "bool",
+        "default": false
+      },
+      "tineye": {
+        "description": "TinEye",
+        "type": "bool",
+        "default": false
+      },
+      "yandex": {
+        "description": "Yandex Images",
+        "type": "bool",
+        "default": false
+      },
+      "google_lens": {
+        "description": "Google Lens",
+        "type": "bool",
+        "default": false
+      },
+      "baidu": {
+        "description": "百度识图",
+        "type": "bool",
+        "default": false
+      },
+      "sogou": {
+        "description": "搜狗图片",
+        "type": "bool",
+        "default": false
+      },
+      "so360": {
+        "description": "360 识图",
+        "type": "bool",
+        "default": false
+      }
+    }
+  },
+  "engine_aliases": {
+    "description": "引擎别名",
+    "type": "object",
+    "items": {
+      "saucenao": {
+        "description": "SauceNAO",
+        "type": "list",
+        "default": []
+      },
+      "tracemoe": {
+        "description": "TraceMoe",
+        "type": "list",
+        "default": []
+      },
+      "ascii2d": {
+        "description": "Ascii2D",
+        "type": "list",
+        "default": []
+      },
+      "iqdb": {
+        "description": "IQDB",
+        "type": "list",
+        "default": []
+      },
+      "animetrace": {
+        "description": "AnimeTrace",
+        "type": "list",
+        "default": []
+      },
+      "ehentai": {
+        "description": "E-Hentai",
+        "type": "list",
+        "default": []
+      },
+      "tineye": {
+        "description": "TinEye",
+        "type": "list",
+        "default": []
+      },
+      "yandex": {
+        "description": "Yandex Images",
+        "type": "list",
+        "default": []
+      },
+      "google_lens": {
+        "description": "Google Lens",
+        "type": "list",
+        "default": []
+      },
+      "baidu": {
+        "description": "百度识图",
+        "type": "list",
+        "default": []
+      },
+      "sogou": {
+        "description": "搜狗图片",
+        "type": "list",
+        "default": []
+      },
+      "so360": {
+        "description": "360 识图",
+        "type": "list",
+        "default": []
+      }
+    }
+  },
+  "credentials": {
+    "description": "引擎凭据",
+    "type": "object",
+    "items": {
+      "saucenao": {
+        "description": "SauceNAO",
+        "type": "object",
+        "items": {
+          "api_key": {
+            "description": "SauceNAO API key",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          }
+        }
+      },
+      "tracemoe": {
+        "description": "TraceMoe",
+        "type": "object",
+        "items": {
+          "api_key": {
+            "description": "TraceMoe API key（选填）",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          }
+        }
+      },
+      "ascii2d": {
+        "description": "Ascii2D",
+        "type": "object",
+        "items": {
+          "_session_id": {
+            "description": "Ascii2D _session_id（必填）",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          },
+          "cf_clearance": {
+            "description": "Ascii2D cf_clearance（选填）",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          }
+        }
+      },
+      "ehentai": {
+        "description": "E-Hentai",
+        "type": "object",
+        "items": {
+          "ipb_member_id": {
+            "description": "E-Hentai ipb_member_id",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          },
+          "ipb_pass_hash": {
+            "description": "E-Hentai ipb_pass_hash",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          },
+          "igneous": {
+            "description": "E-Hentai igneous",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          }
+        }
+      },
+      "google_lens": {
+        "description": "Google Lens",
+        "type": "object",
+        "items": {
+          "cookie": {
+            "description": "Google Lens Cookie",
+            "type": "string",
+            "default": "",
+            "obfuscated": true
+          }
+        }
+      }
+    }
+  },
+  "webui": {
+    "description": "WebUI",
+    "type": "object",
+    "items": {
+      "enabled": {
+        "description": "启用 WebUI",
+        "type": "bool",
+        "default": false
+      },
+      "host": {
+        "description": "监听地址（修改后需重启 WebUI）",
+        "type": "string",
+        "default": "127.0.0.1"
+      },
+      "port": {
+        "description": "监听端口（修改后需重启 WebUI）",
+        "type": "int",
+        "default": 8765
+      },
+      "initial_password": {
+        "description": "初始访问密码（须先设置密码才能启动 WebUI）",
+        "type": "string",
+        "default": "",
+        "obfuscated": true
+      }
+    }
+  }
+}
