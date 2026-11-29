@@ -142,7 +142,7 @@ def test_second_tier_configuration(runtime):
     assert [engine.id for engine in instance.engines.enabled({})][-2:] == list(second_tier)
     assert all(not instance.config["engine_enabled"][engine] for engine in second_tier)
     assert set(instance.config["credentials"]).intersection(second_tier) == {"serpapi"}
-    assert instance.config["credentials"]["serpapi"] == {"api_key": ""}
+    assert instance.config["credentials"]["serpapi"] == {"api_key": "", "imgbb_api_key": ""}
     for removed in ("google_lens", "tineye", "sogou", "so360", "baidu", "ascii2d"):
         assert instance.engines.get(removed) is None
         assert all(removed not in instance.config[key] for key in (
