@@ -17,7 +17,8 @@ class EHentai:
     name = "E-Hentai"
 
     async def search(
-        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
+        options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
         origin = "https://e-hentai.org"
         cookies = {key: credentials.get(key, "") for key in ("ipb_member_id", "ipb_pass_hash", "igneous")}

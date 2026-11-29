@@ -15,7 +15,8 @@ class SauceNAO:
     name = "SauceNAO"
 
     async def search(
-        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
+        options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
         key = credentials.get("api_key", "").strip()
         if not key:

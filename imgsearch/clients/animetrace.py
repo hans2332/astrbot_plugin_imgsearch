@@ -13,7 +13,8 @@ class AnimeTrace:
     name = "AnimeTrace"
 
     async def search(
-        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
+        options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
         response = await client.post(
             "https://api.animetrace.com/v1/search",

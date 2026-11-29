@@ -36,6 +36,31 @@
     "type": "float",
     "default": 0.9
   },
+  "image_context_enabled": {
+    "description": "启用会话图片上下文（记住本会话最近的图片，未带图搜图时回退使用最近一张）",
+    "type": "bool",
+    "default": true
+  },
+  "image_context_max_images": {
+    "description": "每个会话最多记住的图片数",
+    "type": "int",
+    "default": 20
+  },
+  "image_context_ttl_seconds": {
+    "description": "会话图片上下文保留时长（秒，0 表示不过期）",
+    "type": "int",
+    "default": 0
+  },
+  "image_context_max_sessions": {
+    "description": "最多保留图片上下文的会话数（超出时淘汰最久未用的会话）",
+    "type": "int",
+    "default": 200
+  },
+  "tracemoe_cut_borders": {
+    "description": "TraceMoe 搜索前裁去截图黑边（cutBorders）",
+    "type": "bool",
+    "default": true
+  },
   "proxy": {
     "description": "引擎代理（HTTP 或 SOCKS5，留空直连）",
     "type": "string",

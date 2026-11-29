@@ -16,6 +16,7 @@ from .imgsearch.clients.saucenao import SauceNAO
 from .imgsearch.clients.serpapi import SerpApi
 from .imgsearch.clients.tracemoe import TraceMoe
 from .imgsearch.clients.yandex import YandexImages
+from .imgsearch.context import ImageContext
 from .imgsearch.delivery import send_results
 from .imgsearch.engines import Engine, EngineRegistry, normalize, search_engines
 from .imgsearch.images import (
@@ -55,6 +56,7 @@ class ImgSearchPlugin(Star):
         self.engines.register(YandexImages)
         self.engines.register(SerpApi)
         self.sessions = PendingSessions()
+        self.image_context = ImageContext()
         self.webui = WebUI(self.config, self.engines)
 
     async def initialize(self):
@@ -62,6 +64,7 @@ class ImgSearchPlugin(Star):
 
     async def terminate(self):
         self.sessions.clear()
+        self.image_context.clear()
         await self.webui.stop()
 
     def _number(self, key: str, default: float, minimum: float, maximum: float = math.inf) -> float:
@@ -97,6 +100,32 @@ class ImgSearchPlugin(Star):
     @staticmethod
     def _key(event: AstrMessageEvent) -> SessionKey:
         return event.unified_msg_origin, event.get_sender_id()
+
+    def _context_latest(self, origin: str) -> Attachment | None:
+        if not self.config.get("image_context_enabled", True):
+            return None
+        entry = self.image_context.latest(
+            origin, ttl_seconds=self._number("image_context_ttl_seconds", 0, 0)
+        )
+        return entry.attachment if entry else None
+
+    @filter.event_message_type(filter.EventMessageType.ALL)
+    async def observe_image_context(self, event: AstrMessageEvent) -> None:
+        # 只记录图片，不处理、不拦截消息；供之后的无图搜图回退使用。
+        if not self.config.get("image_context_enabled", True):
+            return
+        if not event.get_sender_id() or event.get_sender_id() == event.get_self_id():
+            return
+        attachment = find_attachment(event)
+        if attachment is not None:
+            self.image_context.record(
+                event.unified_msg_origin,
+                event.get_sender_id(),
+                attachment,
+                max_images=int(self._number("image_context_max_images", 20, 1, 100)),
+                ttl_seconds=self._number("image_context_ttl_seconds", 0, 0),
+                max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
+            )
 
     def accepts(self, event: AstrMessageEvent) -> bool:
         if not event.get_sender_id() or event.get_sender_id() == event.get_self_id():
@@ -134,6 +163,9 @@ class ImgSearchPlugin(Star):
             proxy=self.config.get("proxy", "").strip() or None,
             timeout=self._number("engine_timeout_seconds", 25, 0.001),
             credentials=self.config.get("credentials", {}),
+            engine_options={
+                "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))}
+            },
         )
         await send_results(event, results)
 
@@ -156,6 +188,10 @@ class ImgSearchPlugin(Star):
             return
 
         if not selection:
+            used_context = False
+            if attachment is None:
+                attachment = self._context_latest(event.unified_msg_origin)
+                used_context = attachment is not None
             if attachment is None:
                 await self._say(event, "请同时发送图片，或引用一条图片消息。")
                 return
@@ -171,13 +207,16 @@ class ImgSearchPlugin(Star):
                 return
             if self.sessions.get(key) is pending:
                 choices = "、".join(engine.name for engine in enabled)
-                await self._say(event, f"请选择搜图引擎，回复名称、ID 或别名：{choices}")
+                note = "（已使用本会话最近的一张图片）" if used_context else ""
+                await self._say(event, f"请选择搜图引擎，回复名称、ID 或别名：{choices}{note}")
             return
 
         engine = names.get(selection)
         if engine not in enabled:
             await self._say(event, "该搜图引擎未启用或无法识别，请回复可用的引擎名称、ID 或别名。")
             return
+        if attachment is None and pending is None:
+            attachment = self._context_latest(event.unified_msg_origin)
         if attachment is None and pending is None:
             reason = (
                 "图片等待已过期，请重新发起搜图。" if key in self.sessions
@@ -193,7 +232,9 @@ class ImgSearchPlugin(Star):
 
     @filter.on_llm_request()
     async def configure_tool_for_request(self, event: AstrMessageEvent, request: ProviderRequest) -> None:
-        if self.config.get("llm_tool_enabled", True) and find_attachment(event):
+        if self.config.get("llm_tool_enabled", True) and (
+            find_attachment(event) or self._context_latest(event.unified_msg_origin)
+        ):
             return
         if request.func_tool and request.func_tool.get_tool(TOOL_NAME):
             request.func_tool = ToolSet(
@@ -206,7 +247,7 @@ class ImgSearchPlugin(Star):
         if not self.config.get("llm_tool_enabled", True):
             yield "以图搜图工具已关闭。"
             return
-        attachment = find_attachment(event)
+        attachment = find_attachment(event) or self._context_latest(event.unified_msg_origin)
         if attachment is None:
             yield "请发送图片，或引用一条图片消息。"
             return

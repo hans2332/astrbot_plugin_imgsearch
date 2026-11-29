@@ -339,7 +339,7 @@ def test_engine_test_shares_dispatch_and_only_returns_summary(plugin):
         id = "fixture"
         name = "测试引擎"
 
-        async def search(self, image, client, credentials):
+        async def search(self, image, client, credentials, options=None):
             calls.append((image, credentials))
             if len(calls) == 2:
                 raise module.EngineError(module.EngineFailure.CAPTCHA)
