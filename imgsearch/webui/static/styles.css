@@ -266,8 +266,8 @@ legend { margin-bottom: .3rem; padding: 0; }
 .security-card { margin-top: 1.2rem; }
 .field-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .7rem; }
 .notice { margin-top: .2rem; padding: .52rem .65rem; border-radius: .45rem; color: var(--warn); background: var(--warn-soft); overflow-wrap: anywhere; }
-.guide-heading { margin: 1.15rem 0 .7rem; }
-.guide-card summary { padding-right: 1rem; }
+.credential-guide > summary { min-height: 2.5rem; padding: .45rem .65rem; font-weight: 650; }
+.guide-content { padding: .2rem .65rem .4rem; }
 .guide-steps { margin: .4rem 0 0; padding-inline-start: 1.3rem; }
 .guide-steps li + li { margin-top: .25rem; }
 .table-wrap { overflow-x: auto; }
