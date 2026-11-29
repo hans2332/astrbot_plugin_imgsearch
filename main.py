@@ -1,17 +1,208 @@
-from astrbot.api.star import Context, Star, register
+"""AstrBot 关键词和 LLM 搜图入口。"""
 
+import asyncio
+import math
 
-@register(
-    "astrbot_plugin_imgsearch",
-    "hans2332",
-    "多引擎以图搜图插件",
-    "0.1.0",
+from astrbot.api import AstrBotConfig, ToolSet, llm_tool
+from astrbot.api.event import AstrMessageEvent, MessageChain, filter
+from astrbot.api.provider import ProviderRequest
+from astrbot.api.star import Context, Star
+from astrbot.core.star.star import star_map
+
+from .imgsearch.delivery import send_results
+from .imgsearch.engines import Engine, EngineRegistry, normalize, search_engines
+from .imgsearch.images import (
+    Attachment,
+    ImageError,
+    find_attachment,
+    reference_hash,
+    verified_image,
 )
-class ImgSearchPlugin(Star):
-    """以图搜图插件（骨架，功能按 docs/PLAN.md 分阶段实现）。"""
+from .imgsearch.sessions import PendingImage, PendingSessions, SessionKey
 
-    def __init__(self, context: Context):
+TOOL_NAME = "multi_engine_image_search"
+HANDLED = "astrbot_plugin_imgsearch.handled"
+
+
+class ImageSearchFilter(filter.CustomFilter):
+    def filter(self, event: AstrMessageEvent, cfg: AstrBotConfig) -> bool:
+        # 仅匹配本插件的触发词及有效选择，避免唤醒所有群消息。
+        metadata = star_map.get(__name__)
+        plugin = metadata.star_cls if metadata else None
+        return isinstance(plugin, ImgSearchPlugin) and plugin.accepts(event)
+
+
+class ImgSearchPlugin(Star):
+    """以图搜图。"""
+
+    def __init__(self, context: Context, config: AstrBotConfig | None = None):
         super().__init__(context)
+        self.config = config if config is not None else {}
+        self.engines = EngineRegistry()
+        self.sessions = PendingSessions()
 
     async def terminate(self):
-        pass
+        self.sessions.clear()
+
+    def _number(self, key: str, default: float, minimum: float, maximum: float = math.inf) -> float:
+        value = self.config.get(key, default)
+        if isinstance(value, (int, float)) and math.isfinite(value) and minimum <= value <= maximum:
+            return value
+        return default
+
+    def _selection(self, text: str, names: dict[str, Engine]) -> str | None:
+        # 长词优先，兼容「搜图 引擎」和「引擎 搜图」。
+        words = self.config.get("trigger_words", ["以图搜图", "搜图"])
+        triggers = {normalize(word) for word in words if word.strip()}
+        separators = " :："
+        for word in sorted(triggers, key=len, reverse=True):
+            if text == word:
+                return ""
+            if text.startswith(word):
+                remainder = text[len(word):]
+                if remainder[0] in separators or remainder in names:
+                    return remainder.strip(separators)
+            if text.endswith(word):
+                remainder = text[:-len(word)]
+                if remainder[-1] in separators or remainder in names:
+                    return remainder.strip(separators)
+        return None
+
+    def _enabled(self) -> list[Engine]:
+        return self.engines.enabled(self.config.get("engine_enabled", {}))
+
+    def _aliases(self) -> dict[str, list[str]]:
+        return self.config.get("engine_aliases", {})
+
+    @staticmethod
+    def _key(event: AstrMessageEvent) -> SessionKey:
+        return event.unified_msg_origin, event.get_sender_id()
+
+    def accepts(self, event: AstrMessageEvent) -> bool:
+        if not event.get_sender_id() or event.get_sender_id() == event.get_self_id():
+            return False
+        text = normalize(event.get_message_str())
+        names = self.engines.names(self._aliases())
+        if self._selection(text, names) is not None:
+            return True
+        return text in names and (
+            self._key(event) in self.sessions or find_attachment(event) is not None
+        )
+
+    @staticmethod
+    async def _say(event: AstrMessageEvent, text: str) -> None:
+        await event.send(MessageChain().message(text))
+
+    async def _search(
+        self,
+        event: AstrMessageEvent,
+        attachment: Attachment,
+        engines: list[Engine],
+        reference: asyncio.Task[int] | None = None,
+    ) -> None:
+        try:
+            fingerprint = await asyncio.shield(reference) if reference else await reference_hash(attachment)
+            image = await verified_image(
+                attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1)
+            )
+        except ImageError as exc:
+            await self._say(event, str(exc))
+            return
+        results = await search_engines(
+            engines,
+            image,
+            proxy=self.config.get("proxy", "").strip() or None,
+            timeout=self._number("engine_timeout_seconds", 25, 0.001),
+            credentials=self.config.get("credentials", {}),
+        )
+        await send_results(event, results)
+
+    @filter.custom_filter(ImageSearchFilter)
+    async def on_image_search_message(self, event: AstrMessageEvent) -> None:
+        if event.get_extra(HANDLED) or not self.accepts(event):
+            return
+        event.set_extra(HANDLED, True)
+        event.stop_event()
+        text = normalize(event.get_message_str())
+        names = self.engines.names(self._aliases())
+        selection = self._selection(text, names)
+        selection = text if selection is None else selection
+        key = self._key(event)
+        attachment = find_attachment(event)
+        pending = self.sessions.get(key)
+        enabled = self._enabled()
+        if not enabled:
+            await self._say(event, "当前没有可用的搜图引擎。")
+            return
+
+        if not selection:
+            if attachment is None:
+                await self._say(event, "请同时发送图片，或引用一条图片消息。")
+                return
+            reference = asyncio.create_task(reference_hash(attachment))
+            pending = PendingImage(attachment, reference)
+            self.sessions.put(key, pending, self._number("session_timeout_seconds", 120, 0.001))
+            try:
+                await asyncio.shield(reference)
+            except ImageError as exc:
+                if self.sessions.get(key) is pending:
+                    self.sessions.discard(key)
+                    await self._say(event, str(exc))
+                return
+            if self.sessions.get(key) is pending:
+                choices = "、".join(engine.name for engine in enabled)
+                await self._say(event, f"请选择搜图引擎，回复名称、ID 或别名：{choices}")
+            return
+
+        engine = names.get(selection)
+        if engine not in enabled:
+            await self._say(event, "该搜图引擎未启用或无法识别，请回复可用的引擎名称、ID 或别名。")
+            return
+        if attachment is None and pending is None:
+            reason = (
+                "图片等待已过期，请重新发起搜图。" if key in self.sessions
+                else "请同时发送图片，或引用一条图片消息。"
+            )
+            await self._say(event, reason)
+            return
+        self.sessions.discard(key)
+        if attachment is not None:
+            await self._search(event, attachment, [engine])
+        else:
+            await self._search(event, pending.attachment, [engine], pending.reference)
+
+    @filter.on_llm_request()
+    async def configure_tool_for_request(self, event: AstrMessageEvent, request: ProviderRequest) -> None:
+        if self.config.get("llm_tool_enabled", True) and find_attachment(event):
+            return
+        if request.func_tool and request.func_tool.get_tool(TOOL_NAME):
+            request.func_tool = ToolSet(
+                tools=[tool for tool in request.func_tool.tools if tool.name != TOOL_NAME]
+            )
+
+    @llm_tool(name=TOOL_NAME)
+    async def multi_engine_image_search(self, event: AstrMessageEvent):
+        """用户发送或引用图片，并想查找图片出处、原图或对应动画时调用。直接搜索用户消息中的图片，识别消息中点名的引擎，未点名时并行搜索默认组合。结果由插件发送。"""
+        if not self.config.get("llm_tool_enabled", True):
+            yield "以图搜图工具已关闭。"
+            return
+        attachment = find_attachment(event)
+        if attachment is None:
+            yield "请发送图片，或引用一条图片消息。"
+            return
+        if event.get_extra(HANDLED):
+            yield "这条消息已由搜图插件处理。"
+            return
+
+        event.set_extra(HANDLED, True)
+        enabled = {engine.id: engine for engine in self._enabled()}
+        named = self.engines.mentioned(event.get_message_str(), self._aliases())
+        defaults = self.config.get("default_engines", ["saucenao", "tracemoe", "iqdb"])
+        requested = [engine.id for engine in named] if named else defaults
+        engines = [enabled[engine_id] for engine_id in dict.fromkeys(requested) if engine_id in enabled]
+        if not engines:
+            await self._say(event, "指定的搜图引擎均未启用。" if named else "没有可用的默认搜图引擎。")
+        else:
+            await self._search(event, attachment, engines)
+        event.stop_event()
+        yield

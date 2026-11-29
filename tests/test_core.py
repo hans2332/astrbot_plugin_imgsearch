@@ -1,0 +1,511 @@
+"""使用 AstrBot 真实加载器与消息类型，模拟模型、OneBot 和引擎。"""
+
+import asyncio
+import importlib
+import logging
+import sys
+from importlib.metadata import version
+from io import BytesIO
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import httpx
+import pytest
+from PIL import Image as PillowImage
+
+PLUGIN = "astrbot_plugin_imgsearch"
+MODULE = f"data.plugins.{PLUGIN}.main"
+TOOL = "multi_engine_image_search"
+
+
+@pytest.fixture(scope="session")
+def runtime(offline_runtime):
+    from astrbot.api import AstrBotConfig
+    from astrbot.api.star import Context
+    from astrbot.core.star import star_manager
+    from astrbot.core.star.star import star_map
+
+    install_dir = offline_runtime / "data" / "plugins" / PLUGIN
+    install_dir.parent.mkdir(parents=True, exist_ok=True)
+    install_dir.symlink_to(Path(__file__).resolve().parents[1], target_is_directory=True)
+    config_dir = offline_runtime / "data" / "config"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    config = AstrBotConfig(config_path=str(config_dir / "test.json"), schema={})
+    context = Context(
+        event_queue=asyncio.Queue(), config=config, db=None,
+        provider_manager=SimpleNamespace(llm_tools=star_manager.llm_tools),
+        platform_manager=None, conversation_manager=None, message_history_manager=None,
+        persona_manager=None, astrbot_config_mgr=None, knowledge_base_manager=None,
+        cron_manager=None,
+    )
+    manager = star_manager.PluginManager(context, config)
+    # 本地依赖已经安装，偏好及指令同步与本插件的装载无关。
+    root_handlers = logging.root.handlers[:]
+    try:
+        with (
+            patch.object(star_manager, "sp", SimpleNamespace(global_get=AsyncMock(
+                side_effect=lambda key, default: default
+            ))),
+            patch.object(star_manager, "sync_command_configs", new_callable=AsyncMock),
+        ):
+            assert asyncio.run(manager.load(specified_dir_name=PLUGIN)) == (True, None)
+    finally:
+        logging.root.handlers[:] = root_handlers
+    instance = star_map[MODULE].star_cls
+    tool = next(tool for tool in context.provider_manager.llm_tools.func_list if tool.name == TOOL)
+    return instance, tool
+
+
+@pytest.fixture
+def plugin(runtime, monkeypatch):
+    instance, _ = runtime
+    settings = {
+        "engine_aliases": {"alpha": ["甲"], "beta": ["乙"]},
+        "engine_enabled": {"alpha": True, "beta": True, "disabled": False},
+        "default_engines": ["alpha", "beta", "disabled"],
+    }
+    for key, value in settings.items():
+        monkeypatch.setitem(instance.config, key, value)
+    instance.engines = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.engines").EngineRegistry()
+    yield instance
+    asyncio.run(instance.terminate())
+
+
+@pytest.fixture
+def adapters(monkeypatch):
+    from aiocqhttp import Event
+    from astrbot.api.event import AstrMessageEvent
+    from astrbot.api.platform import AstrBotMessage, MessageMember, MessageType, PlatformMetadata
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+    from astrbot.core.utils.metrics import Metric
+
+    monkeypatch.setattr(Metric, "upload", AsyncMock())
+
+    class TextEvent(AstrMessageEvent):
+        async def send(self, message):
+            self.sent.append(message.get_plain_text())
+
+    def make(text, *parts, sender="100", group="200", onebot=True):
+        message = AstrBotMessage()
+        message.type = MessageType.GROUP_MESSAGE if group else MessageType.FRIEND_MESSAGE
+        message.group_id = group
+        message.sender = MessageMember(sender, "测试用户")
+        message.message = list(parts)
+        message.self_id = "999"
+        message.raw_message = Event.from_payload(
+            {"post_type": "message", "message_type": "group" if group else "private",
+             "self_id": 999, "user_id": int(sender), "group_id": int(group) if group else None}
+        )
+        metadata = PlatformMetadata("aiocqhttp" if onebot else "test", "", "test-instance")
+        if not onebot:
+            event = TextEvent(text, message, metadata, group or sender)
+            event.sent = []
+            return event
+        bot = SimpleNamespace(call_action=AsyncMock(), send_group_msg=AsyncMock(), send_private_msg=AsyncMock())
+        return AiocqhttpMessageEvent(text, message, metadata, group or sender, bot)
+
+    return make
+
+
+def sample(rows=None, *, size=(9, 8), format="PNG"):
+    image = PillowImage.new("L", (9, 8))
+    image.putdata([pixel for row in (rows or [[200 - x * 20 for x in range(9)]] * 8) for pixel in row])
+    out = BytesIO()
+    image.resize(size).save(out, format, quality=85)
+    return out.getvalue()
+
+
+@pytest.fixture
+def fake_engines(plugin):
+    module = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.engines")
+    calls = []
+
+    class Alpha:
+        id = "alpha"
+        name = "Alpha 图片"
+
+        async def search(self, image, client, credentials):
+            calls.append((self.id, image.content))
+            return [
+                module.SearchHit("来源 A", "https://alpha.invalid/a", 0.96, verified_source=True),
+                module.SearchHit("次条结果", "https://alpha.invalid/b", 0.50),
+            ]
+
+    class Beta:
+        id = "beta"
+        name = "Beta 图片"
+
+        async def search(self, image, client, credentials):
+            calls.append((self.id, image.content))
+            return [module.SearchHit("候选 B", "https://beta.invalid/a")]
+
+    class Disabled(Beta):
+        id = "disabled"
+        name = "已停用引擎"
+
+    for engine in (Alpha, Beta, Disabled):
+        plugin.engines.register(engine)
+    return module, calls
+
+
+def node_texts(event, group=True):
+    action = event.bot.call_action
+    action.assert_awaited_once()
+    assert action.await_args.args == (("send_group_forward_msg" if group else "send_private_forward_msg"),)
+    payload = action.await_args.kwargs
+    assert payload["self_id"] == 999
+    assert payload["group_id" if group else "user_id"] == ("200" if group else "100")
+    nodes = payload["messages"]
+    assert all(node["type"] == "node" and node["data"]["user_id"] == "999" for node in nodes)
+    return [node["data"]["content"][0]["data"]["text"] for node in nodes]
+
+
+def plain_text(mock):
+    return mock.await_args.kwargs["message"][0]["data"]["text"]
+
+
+def test_load_and_register(runtime):
+    instance, tool = runtime
+    assert sys.version_info[:2] == (3, 12)
+    assert version("astrbot") == "4.29.4"
+    assert type(instance).__name__ == "ImgSearchPlugin"
+    assert tool.active and tool.handler.args == (instance,)
+    assert "默认组合" in tool.description
+    assert instance.config["engine_timeout_seconds"] == 25
+    assert instance.config["session_timeout_seconds"] == 120
+    assert instance.config["image_similarity_threshold"] == 0.90
+    assert len(instance.config["engine_enabled"]) == len(instance.config["engine_aliases"]) == 12
+    assert instance.config["webui"]["initial_password"] == ""
+    assert set(instance.config["credentials"]["ehentai"]) == {"ipb_member_id", "ipb_pass_hash", "igneous"}
+    assert set(instance.config["credentials"]["ascii2d"]) == {"_session_id", "cf_clearance"}
+
+
+def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image
+    from astrbot.core.star.star_handler import star_handlers_registry
+
+    first, second = sample(), sample(size=(18, 16))
+    _, calls = fake_engines
+    handler = next(
+        handler for handler in star_handlers_registry.get_handlers_by_module_name(MODULE)
+        if handler.handler_name == "on_image_search_message"
+    )
+
+    async def send(event):
+        assert all(gate.filter(event, None) for gate in handler.event_filters)
+        await handler.handler(event)
+        assert event.is_stopped()
+
+    async def scenario():
+        unrelated = adapters("日常聊天")
+        assert not any(gate.filter(unrelated, None) for gate in handler.event_filters)
+        natural = adapters("搜图一下可以吗", Image.fromBytes(first))
+        assert not any(gate.filter(natural, None) for gate in handler.event_filters)
+        a = adapters("以图搜图", Image.fromBytes(first))
+        b = adapters("搜图", Image.fromBytes(second), sender="101")
+        await asyncio.gather(send(a), send(b))
+        assert "请选择搜图引擎" in plain_text(a.bot.send_group_msg)
+        assert "请选择搜图引擎" in plain_text(b.bot.send_group_msg)
+        assert not plugin.accepts(adapters("甲", group="201"))
+        assert not plugin.accepts(adapters("甲", sender="102"))
+        assert not plugin.accepts(adapters("甲", group=None))
+
+        b_choice = adapters("Beta 图片", sender="101")
+        a_choice = adapters("甲")
+        await send(b_choice)
+        await send(a_choice)
+        assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
+        assert node_texts(a_choice) == [
+            "来源：来源 A\nhttps://alpha.invalid/a",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%",
+        ]
+
+        private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
+        await send(private)
+        assert node_texts(private, group=False)[0].startswith("来源：")
+        assert calls == [("beta", second), ("alpha", first), ("alpha", second)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_reply_and_image_plus_engine_without_trigger(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image, Reply
+
+    _, calls = fake_engines
+    image = sample()
+
+    async def scenario():
+        reply = adapters("搜图 alpha", Reply(id="42", chain=[Image.fromBytes(image)]))
+        direct = adapters("乙", Image.fromBytes(image))
+        await plugin.on_image_search_message(reply)
+        await plugin.on_image_search_message(direct)
+        node_texts(reply)
+        node_texts(direct)
+        assert calls == [("alpha", image), ("beta", image)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_session_expiry(plugin, adapters, fake_engines, monkeypatch):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    monkeypatch.setitem(plugin.config, "session_timeout_seconds", 0.04)
+
+    async def scenario():
+        start = adapters("搜图", Image.fromBytes(sample()))
+        await plugin.on_image_search_message(start)
+        loop = asyncio.get_running_loop()
+        expired = asyncio.Event()
+        loop.call_later(0.04, expired.set)
+        await expired.wait()
+        choose = adapters("甲")
+        assert plugin.sessions.get(plugin._key(choose)) is None
+        await plugin.on_image_search_message(choose)
+        assert "过期" in plain_text(choose.bot.send_group_msg)
+        assert not calls
+        cleaned = asyncio.Event()
+        loop.call_later(0.04, cleaned.set)
+        await cleaned.wait()
+        assert not plugin.accepts(adapters("甲"))
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize(("kind", "matches"), [
+    ("原图", True), ("重编码", True), ("6 位不同", True), ("7 位不同", False),
+    ("错图", False), ("参考图缺失", False), ("解码失败", False),
+])
+def test_image_identity(kind, matches, plugin, adapters, fake_engines, tmp_path):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    reference = tmp_path / "reference.png"
+    candidate = tmp_path / "candidate.img"
+    reference.write_bytes(sample())
+    content = sample()
+    if kind == "重编码":
+        content = sample(size=(72, 64), format="JPEG")
+    elif kind in {"6 位不同", "7 位不同"}:
+        changed = int(kind[0])
+        row = [20 + x * 20 if x <= changed else 10 - (x - changed) for x in range(9)]
+        content = sample([row] + [[200 - x * 20 for x in range(9)]] * 7)
+    elif kind == "错图":
+        content = sample([[20 + x * 20 for x in range(9)]] * 8)
+    elif kind == "参考图缺失":
+        reference.unlink()
+    elif kind == "解码失败":
+        content = b"broken image"
+    candidate.write_bytes(content)
+    image = Image(file=reference.as_uri(), path=str(candidate))
+    event = adapters("搜图 alpha", image)
+    asyncio.run(plugin.on_image_search_message(event))
+    if matches:
+        assert calls == [("alpha", content)]
+        node_texts(event)
+    else:
+        assert calls == []
+        event.bot.call_action.assert_not_awaited()
+        assert "请重新发送图片" in plain_text(event.bot.send_group_msg)
+
+
+def test_reference_stays_bound_to_initial_message(plugin, adapters, fake_engines, tmp_path):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    image = tmp_path / "original.png"
+    image.write_bytes(sample())
+
+    async def scenario():
+        await plugin.on_image_search_message(adapters("搜图", Image.fromFileSystem(image)))
+        image.write_bytes(sample([[20 + x * 20 for x in range(9)]] * 8))
+        choice = adapters("甲")
+        await plugin.on_image_search_message(choice)
+        assert "不一致" in plain_text(choice.bot.send_group_msg)
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_onebot_url_image_reads_reference_and_candidate_separately(
+    plugin, adapters, fake_engines, monkeypatch
+):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    reference = sample()
+    candidate = sample(size=(72, 64), format="JPEG")
+    responses = iter((reference, candidate))
+    gets = []
+    original_client = httpx.AsyncClient
+    url = "https://onebot.invalid/image"
+
+    def response(request):
+        assert request.method == "GET" and str(request.url) == url
+        gets.append(request)
+        return httpx.Response(200, content=next(responses))
+
+    def client(**options):
+        return original_client(transport=httpx.MockTransport(response), **options)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    event = adapters("搜图 alpha", Image(file="opaque-onebot-image-id", url=url))
+    asyncio.run(asyncio.wait_for(plugin.on_image_search_message(event), timeout=5))
+    assert len(gets) == 2
+    assert calls == [("alpha", candidate)]
+    node_texts(event)
+
+
+def test_llm_tool_defaults_named_toggle_and_single_delivery(runtime, plugin, adapters, fake_engines, monkeypatch):
+    from astrbot.api import ToolSet
+    from astrbot.api.message_components import Image, Reply
+    from astrbot.api.provider import ProviderRequest
+    from astrbot.core.agent.run_context import ContextWrapper
+    from astrbot.core.astr_agent_context import AstrAgentContext
+    from astrbot.core.astr_agent_tool_exec import FunctionToolExecutor
+
+    _, tool = runtime
+    _, calls = fake_engines
+    data = sample()
+
+    async def scenario():
+        tools = ToolSet(tools=[tool])
+        req = ProviderRequest(func_tool=tools)
+        default = adapters("这张图出自哪里", Image.fromBytes(data))
+        await plugin.configure_tool_for_request(default, req)
+        assert req.func_tool.get_tool(TOOL) is tool
+        run_context = ContextWrapper(context=AstrAgentContext(context=plugin.context, event=default))
+        assert [result async for result in FunctionToolExecutor.execute(tool, run_context)] == [None]
+        assert default.is_stopped()
+        assert [line.split("\n")[0] for line in node_texts(default)] == ["来源：来源 A", "Alpha 图片", "Beta 图片"]
+        assert [result async for result in tool.handler(default)] == ["这条消息已由搜图插件处理。"]
+        default.bot.call_action.assert_awaited_once()
+
+        named = adapters("用乙找一下出处", Reply(id=42, chain=[Image.fromBytes(data)]), group=None)
+        assert [result async for result in tool.handler(named)] == [None]
+        assert node_texts(named, group=False)[1].startswith("Beta 图片")
+        disabled_engine = adapters("用 disabled 找图", Image.fromBytes(data))
+        assert [result async for result in tool.handler(disabled_engine)] == [None]
+        assert "均未启用" in plain_text(disabled_engine.bot.send_group_msg)
+        assert calls == [("alpha", data), ("beta", data), ("beta", data)]
+
+        no_image = ProviderRequest(func_tool=tools)
+        await plugin.configure_tool_for_request(adapters("没有图片"), no_image)
+        assert no_image.func_tool.get_tool(TOOL) is None
+
+        monkeypatch.setitem(plugin.config, "llm_tool_enabled", False)
+        off = adapters("这张图出自哪里", Image.fromBytes(data))
+        req_off = ProviderRequest(func_tool=tools)
+        await plugin.configure_tool_for_request(off, req_off)
+        assert req_off.func_tool.get_tool(TOOL) is None
+        assert tools.get_tool(TOOL) is tool
+        assert [result async for result in tool.handler(off)] == ["以图搜图工具已关闭。"]
+        off.bot.call_action.assert_not_awaited()
+        assert len(calls) == 3
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("hit", [False, True])
+def test_concurrency_timeout_and_safe_logging(
+    hit, plugin, adapters, runtime, fake_engines, monkeypatch, caplog
+):
+    from astrbot.api.message_components import Image
+
+    module, _ = fake_engines
+    _, tool = runtime
+    plugin.engines = module.EngineRegistry()
+    monkeypatch.setitem(plugin.config, "engine_timeout_seconds", 0.1)
+    monkeypatch.setitem(plugin.config, "default_engines", ["slow", "fast", "error"])
+
+    async def scenario():
+        started = asyncio.Event()
+        concurrent = asyncio.Event()
+
+        class Slow:
+            id = name = "slow"
+
+            async def search(self, image, client, credentials):
+                started.set()
+                await asyncio.Event().wait()
+
+        class Fast:
+            id = name = "fast"
+
+            async def search(self, image, client, credentials):
+                await started.wait()
+                concurrent.set()
+                if hit:
+                    return [module.SearchHit("来源", "https://fast.invalid", verified_source=True)]
+                return []
+
+        class Error:
+            id = name = "error"
+
+            async def search(self, image, client, credentials):
+                await concurrent.wait()
+                raise RuntimeError("cookie=secret-value")
+
+        for engine in (Slow, Fast, Error):
+            plugin.engines.register(engine)
+        event = adapters("查找出处", Image.fromBytes(sample()))
+        assert [result async for result in tool.handler(event)] == [None]
+        summary = "来源：来源\nhttps://fast.invalid" if hit else "没搜到"
+        fast_node = "fast\n来源\nhttps://fast.invalid\n相似度：未提供" if hit else "fast\n无匹配"
+        assert node_texts(event) == [
+            summary, "slow\n失败：搜索超时", fast_node, "error\n失败：搜索失败（RuntimeError）",
+        ]
+        assert concurrent.is_set()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    assert "搜索超时" in caplog.text and "RuntimeError" in caplog.text
+    assert "secret-value" not in caplog.text
+
+
+def test_forward_fallback_and_text_platform(plugin, adapters, fake_engines):
+    from aiocqhttp.exceptions import ActionFailed
+    from astrbot.api.message_components import Image
+
+    async def scenario():
+        image = Image.fromBytes(sample())
+        onebot = adapters("搜图 alpha", image)
+        onebot.bot.call_action.side_effect = ActionFailed({"retcode": 1404})
+        await plugin.on_image_search_message(onebot)
+        onebot.bot.call_action.assert_awaited_once()
+        fallback = [call.kwargs["message"][0]["data"]["text"] for call in onebot.bot.send_group_msg.await_args_list]
+        assert fallback == node_texts(onebot)
+
+        text = adapters("搜图 alpha", image, onebot=False)
+        await plugin.on_image_search_message(text)
+        assert text.sent == fallback
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("proxy", [None, "http://localhost:8080", "socks5://localhost:1080"])
+def test_engine_proxy_and_credentials(proxy, plugin, fake_engines, monkeypatch):
+    module, _ = fake_engines
+    original_client = httpx.AsyncClient
+    captured = []
+
+    def client(**options):
+        captured.append(options)
+        return original_client(**options)
+
+    monkeypatch.setattr(module.httpx, "AsyncClient", client)
+
+    class Engine:
+        id = name = "test"
+
+        async def search(self, image, http_client, credentials):
+            assert isinstance(http_client, original_client)
+            assert credentials == {"api_key": "test-key"}
+            return []
+
+    result = asyncio.run(module.search_engines(
+        [Engine()], module.SearchImage(b"test", "image/png", "image.png"),
+        proxy=proxy, timeout=1, credentials={"test": {"api_key": "test-key"}},
+    ))
+    assert captured == [{"proxy": proxy, "timeout": None, "trust_env": False}]
+    assert result[0].error is None and result[0].hits == ()
