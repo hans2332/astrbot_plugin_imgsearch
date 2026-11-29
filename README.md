@@ -34,16 +34,11 @@
 | --- | --- | --- |
 | SauceNAO | `saucenao` | 必填 `credentials.saucenao.api_key` |
 | TraceMoe | `tracemoe` | 选填 `credentials.tracemoe.api_key` |
-| Ascii2D | `ascii2d` | 必填 `credentials.ascii2d._session_id`，选填 `credentials.ascii2d.cf_clearance` |
 | IQDB | `iqdb` | 免凭据 |
 | AnimeTrace | `animetrace` | 免凭据 |
 | E-Hentai | `ehentai` | 必填 `credentials.ehentai.ipb_member_id`、`credentials.ehentai.ipb_pass_hash`，选填 `credentials.ehentai.igneous` |
-| TinEye | `tineye` | 免凭据 |
 | Yandex Images | `yandex` | 免凭据 |
 | SerpApi | `serpapi` | 必填 `credentials.serpapi.api_key` |
-| 百度识图 | `baidu` | 免凭据 |
-| 搜狗图片 | `sogou` | 免凭据 |
-| 360 识图 | `so360` | 免凭据 |
 
 SerpApi 默认停用。升级后，在「引擎管理 → SerpApi」填入 API key 并开启引擎。此前为 Google Lens 配置的开关、别名和默认组合需要重新为 `serpapi` 设置。
 

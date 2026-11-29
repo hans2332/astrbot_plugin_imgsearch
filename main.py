@@ -10,15 +10,10 @@ from astrbot.api.star import Context, Star
 from astrbot.core.star.star import star_map
 
 from .imgsearch.clients.animetrace import AnimeTrace
-from .imgsearch.clients.ascii2d import Ascii2D
-from .imgsearch.clients.baidu import BaiduImages
 from .imgsearch.clients.ehentai import EHentai
 from .imgsearch.clients.iqdb import IQDB
 from .imgsearch.clients.saucenao import SauceNAO
 from .imgsearch.clients.serpapi import SerpApi
-from .imgsearch.clients.so360 import So360Images
-from .imgsearch.clients.sogou import SogouImages
-from .imgsearch.clients.tineye import TinEye
 from .imgsearch.clients.tracemoe import TraceMoe
 from .imgsearch.clients.yandex import YandexImages
 from .imgsearch.delivery import send_results
@@ -54,16 +49,11 @@ class ImgSearchPlugin(Star):
         self.engines = EngineRegistry()
         self.engines.register(SauceNAO)
         self.engines.register(TraceMoe)
-        self.engines.register(Ascii2D)
         self.engines.register(IQDB)
         self.engines.register(AnimeTrace)
         self.engines.register(EHentai)
-        self.engines.register(TinEye)
         self.engines.register(YandexImages)
         self.engines.register(SerpApi)
-        self.engines.register(BaiduImages)
-        self.engines.register(SogouImages)
-        self.engines.register(So360Images)
         self.sessions = PendingSessions()
         self.webui = WebUI(self.config, self.engines)
 

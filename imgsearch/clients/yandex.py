@@ -92,14 +92,23 @@ def _search_link(payload: dict) -> str:
         return direct
     image_id = payload.get("image_id")
     if isinstance(image_id, str) and image_id:
-        return str(httpx.URL("/images/search", params={"rpt": "imageview", "cbir_id": image_id}))
+        return _cbir_link(image_id)
     blocks = payload.get("blocks")
     if isinstance(blocks, list):
         for block in blocks:
             params = block.get("params") if isinstance(block, dict) else None
-            if isinstance(params, dict) and isinstance(params.get("url"), str):
+            if not isinstance(params, dict):
+                continue
+            if isinstance(params.get("url"), str) and params["url"]:
                 return params["url"]
+            image_id = params.get("cbirId")
+            if isinstance(image_id, str) and image_id:
+                return _cbir_link(image_id)
     return ""
+
+
+def _cbir_link(image_id: str) -> str:
+    return str(httpx.URL("/images/search", params={"rpt": "imageview", "cbir_id": image_id}))
 
 
 def _parse_sites(page: BeautifulSoup, base: str) -> list[SearchHit]:

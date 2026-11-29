@@ -1,8 +1,0 @@
-{
-  "landing": "<form action='/search/uri' method='post'><input name='uri'></form><form action='/search/file' method='post' enctype='multipart/form-data'><input type='hidden' name='authenticity_token' value='fixture-csrf'><input type='file' name='file'><input type='submit' name='commit' value='検索'></form>",
-  "hit": "<div class='item-box'><div class='image-box'><img src='/query.jpg'></div><div class='detail-box'><h6>查询图片</h6></div></div><div class='item-box'><div class='image-box'><img src='/thumb.jpg'></div><div class='detail-box'><h6><a href='https://www.pixiv.net/artworks/2345'>测试插画</a></h6></div></div>",
-  "empty": "<main><p>一致する画像が見つかりません</p></main>",
-  "expired": "<h1>The change you wanted was rejected.</h1>",
-  "blocked": "<title>Just a moment...</title><form id='challenge-form'></form>",
-  "broken": "<main><p>未知布局</p></main>"
-}

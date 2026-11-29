@@ -1,7 +1,0 @@
-{
-  "upload": "https://img01.sogoucdn.com/fixture.jpg",
-  "hit": "<div class='similar-result'><div class='result-item'><img src='https://first.example/thumb.png'><a href='https://first.example/article'>第一个网页</a></div><div class='result-item'><a href='https://second.example/article'>第二个网页</a></div></div>",
-  "empty": {"status": 0, "data": {"items": []}},
-  "broken": "<main><a href='https://first.example/article'>未知站点导航</a></main>",
-  "invalid": {"status": 7, "data": {"items": []}, "msg": "图片处理失败"}
-}

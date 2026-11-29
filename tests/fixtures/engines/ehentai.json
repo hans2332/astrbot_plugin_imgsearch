@@ -3,6 +3,8 @@
   "landing": "<form action='/image_lookup.php' method='post' enctype='multipart/form-data'><input type='file' name='sfile'><input type='checkbox' name='fs_similar' checked><input type='checkbox' name='fs_covers'><input type='submit' name='f_sfile' value='File Search'></form>",
   "hit": "<table class='itg'><tr><td><a href='https://e-hentai.org/g/100/abcdef1234/'><div class='glink'>测试画廊</div></a></td></tr><tr><td><a href='https://e-hentai.org/g/101/abcdef1235/'><div class='glink'>第二画廊</div></a></td></tr></table>",
   "empty": "<div class='itg'><p>No hits found</p></div>",
+  "dynamic_landing": "<a onclick='toggle_filesearch_pane(this); return false'>Show File Search</a><div id='fsdiv'></div>",
+  "dynamic_empty": "<div class='ido'><p>No hits found</p></div>",
   "invalid": "<title>E-Hentai.org Login</title><p>This page requires you to log on.</p><form><input type='password' name='password'></form>",
   "quota": "<p>Please wait a bit longer between each file search.</p>",
   "broken": "<table class='itg'><tr><td>未知布局</td></tr></table>"

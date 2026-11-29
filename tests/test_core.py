@@ -136,10 +136,9 @@ def test_load_and_register(runtime):
     assert instance.config["engine_timeout_seconds"] == 25
     assert instance.config["session_timeout_seconds"] == 120
     assert instance.config["image_similarity_threshold"] == 0.90
-    assert len(instance.config["engine_enabled"]) == len(instance.config["engine_aliases"]) == 12
+    assert len(instance.config["engine_enabled"]) == len(instance.config["engine_aliases"]) == 7
     assert instance.config["webui"]["initial_password"] == ""
     assert set(instance.config["credentials"]["ehentai"]) == {"ipb_member_id", "ipb_pass_hash", "igneous"}
-    assert set(instance.config["credentials"]["ascii2d"]) == {"_session_id", "cf_clearance"}
 
 
 def test_serpapi_receives_only_verified_qq_image_urls(runtime, adapters, monkeypatch, tmp_path):
