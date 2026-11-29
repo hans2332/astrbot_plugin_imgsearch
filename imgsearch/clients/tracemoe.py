@@ -12,6 +12,7 @@ from .common import array, check_status, clean_text, image_part, json_object, si
 class TraceMoe:
     id = "tracemoe"
     name = "TraceMoe"
+    supports_url_search = True
 
     async def search(
         self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
@@ -22,13 +23,24 @@ class TraceMoe:
         if options and options.get("cut_borders"):
             # 官方参数：搜索前裁去截图黑边，提高带黑边截图的命中率。
             params["cutBorders"] = ""
-        response = await client.post(
-            "https://api.trace.moe/search",
-            params=params,
-            files={"image": image_part(image)},
-            headers={"x-trace-key": key} if key else {},
-            follow_redirects=False,
-        )
+        headers = {"x-trace-key": key} if key else {}
+        image_url = web_url(image.image_url)
+        if image_url:
+            # 官方接口支持用图片链接搜索，免上传。
+            response = await client.get(
+                "https://api.trace.moe/search",
+                params={**params, "url": image_url},
+                headers=headers,
+                follow_redirects=False,
+            )
+        else:
+            response = await client.post(
+                "https://api.trace.moe/search",
+                params=params,
+                files={"image": image_part(image)},
+                headers=headers,
+                follow_redirects=False,
+            )
         if response.status_code == 402:
             raise EngineError(EngineFailure.RATE_LIMIT)
         if response.status_code == 403 and key and "invalid api key" in response.text.casefold():

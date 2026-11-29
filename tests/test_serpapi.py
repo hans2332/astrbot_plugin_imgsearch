@@ -131,13 +131,12 @@ def test_serpapi_uploads_to_imgbb_when_no_public_url(runtime, monkeypatch):
         return httpx.Response(400, json={"success": False, "status": 400})
 
     image = module.SearchImage(IMAGE, "image/png", "fixture.png")
-    options = {"serpapi": {"image_host_fallback": True}}
     credentials = {"serpapi": {"api_key": API_KEY, "imgbb_api_key": IMGBB_KEY}}
     monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client_class(
         transport=httpx.MockTransport(mock), **opts
     ))
     result, = asyncio.run(module.search_engines(
-        [engine], image, proxy=None, timeout=1, credentials=credentials, engine_options=options,
+        [engine], image, proxy=None, timeout=1, credentials=credentials, image_host=True,
     ))
     assert result.error is None and result.hits
     assert calls == [("POST", "api.imgbb.com"), ("GET", "serpapi.com")]
@@ -147,7 +146,7 @@ def test_serpapi_uploads_to_imgbb_when_no_public_url(runtime, monkeypatch):
         transport=httpx.MockTransport(failing), **opts
     ))
     result, = asyncio.run(module.search_engines(
-        [engine], image, proxy=None, timeout=1, credentials=credentials, engine_options=options,
+        [engine], image, proxy=None, timeout=1, credentials=credentials, image_host=True,
     ))
     assert result.error == module.EngineFailure.IMAGE_URL.value
     assert calls == [("POST", "api.imgbb.com")]
@@ -156,7 +155,7 @@ def test_serpapi_uploads_to_imgbb_when_no_public_url(runtime, monkeypatch):
     calls.clear()
     result, = asyncio.run(module.search_engines(
         [engine], image, proxy=None, timeout=1,
-        credentials={"serpapi": {"api_key": API_KEY}}, engine_options=options,
+        credentials={"serpapi": {"api_key": API_KEY}}, image_host=True,
     ))
     assert result.error == module.EngineFailure.IMAGE_URL.value
     assert calls == []

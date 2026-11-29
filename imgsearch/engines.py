@@ -3,12 +3,14 @@
 import asyncio
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Protocol
 
 import httpx
 from astrbot.api import logger
+
+from .hosting import upload_imgbb
 
 
 @dataclass(frozen=True)
@@ -49,6 +51,8 @@ class EngineError(Exception):
 class Engine(Protocol):
     id: str
     name: str
+    supports_url_search: bool  # 能否直接用图片链接搜索（免上传）
+    requires_image_url: bool  # 是否只接受图片链接（不能上传文件）
 
     async def search(
         self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
@@ -121,6 +125,13 @@ class EngineRegistry:
         return [engine for engine in self._engines.values() if switches.get(engine.id, True)]
 
 
+_TIMEOUT_REASON = "搜索超时"
+
+
+def _is_public_url(value: object) -> bool:
+    return isinstance(value, str) and value.startswith(("https://", "http://"))
+
+
 async def search_engines(
     engines: Sequence[Engine],
     image: SearchImage,
@@ -129,17 +140,33 @@ async def search_engines(
     timeout: float,
     credentials: Mapping[str, Mapping[str, str]],
     engine_options: Mapping[str, Mapping[str, object]] | None = None,
+    image_host: bool = False,
 ) -> list[EngineResult]:
-    async def run(engine: Engine) -> EngineResult:
+    effective = image
+    if image_host and not _is_public_url(image.image_url):
+        # 只传图床一次：支持链接搜索的引擎共用这条公开链接，不再逐个上传原图。
+        key = credentials.get("serpapi", {}).get("imgbb_api_key", "").strip()
+        if key and any(getattr(engine, "supports_url_search", False) for engine in engines):
+            hosted_url = ""
+            try:
+                async with asyncio.timeout(timeout):
+                    async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
+                        hosted_url = await upload_imgbb(image.content, client, key)
+            except Exception:
+                hosted_url = ""
+            if hosted_url:
+                effective = replace(image, image_url=hosted_url)
+
+    async def attempt(engine: Engine, target: SearchImage) -> EngineResult:
         try:
             async with asyncio.timeout(timeout):
                 # 独立客户端隔离各引擎的 Cookie 和连接状态。
                 async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
                     options = engine_options.get(engine.id) if engine_options else None
-                    hits = await engine.search(image, client, credentials.get(engine.id, {}), options)
+                    hits = await engine.search(target, client, credentials.get(engine.id, {}), options)
                     return EngineResult(engine, tuple(hits))
         except (TimeoutError, httpx.TimeoutException):
-            reason = "搜索超时"
+            reason = _TIMEOUT_REASON
         except EngineError as exc:
             reason = exc.reason.value
         except httpx.HTTPStatusError as exc:
@@ -153,5 +180,18 @@ async def search_engines(
         # 异常原文可能包含 URL 查询参数、代理密码或 Cookie。
         logger.warning("引擎 %s：%s", engine.id, reason)
         return EngineResult(engine, error=reason)
+
+    async def run(engine: Engine) -> EngineResult:
+        result = await attempt(engine, effective)
+        if (
+            result.error is not None
+            and result.error != _TIMEOUT_REASON
+            and getattr(engine, "supports_url_search", False)
+            and not getattr(engine, "requires_image_url", False)
+            and _is_public_url(effective.image_url)
+        ):
+            # 引擎没能使用链接（例如抓取失败）时回退到文件直传，即原有行为。
+            return await attempt(engine, replace(image, image_url=None))
+        return result
 
     return await asyncio.gather(*(run(engine) for engine in engines))

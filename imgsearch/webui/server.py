@@ -273,10 +273,8 @@ class WebUI:
                 credentials=self.config.get("credentials", {}),
                 engine_options={
                     "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
-                    "serpapi": {
-                        "image_host_fallback": bool(self.config.get("serpapi_image_host_fallback", True))
-                    },
                 },
+                image_host=bool(self.config.get("image_host_enabled", True)),
             )
             success = result.error is None
             summary = result.error or (

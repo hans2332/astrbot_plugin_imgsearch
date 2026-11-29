@@ -140,7 +140,7 @@ def test_load_and_register(runtime):
     assert instance.config["image_context_enabled"] is True
     assert instance.config["image_context_max_images"] == 20
     assert instance.config["tracemoe_cut_borders"] is True
-    assert instance.config["serpapi_image_host_fallback"] is True
+    assert instance.config["image_host_enabled"] is True
     assert instance.config["webui"]["initial_password"] == ""
     assert set(instance.config["credentials"]["ehentai"]) == {"ipb_member_id", "ipb_pass_hash", "igneous"}
 

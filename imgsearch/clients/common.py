@@ -119,18 +119,30 @@ def parse_page(response: httpx.Response) -> BeautifulSoup:
     return page
 
 
-async def submit_image_form(
-    client: httpx.AsyncClient, current: httpx.Response, form: Tag, origin: str, image: SearchImage
+async def _submit_form(
+    client: httpx.AsyncClient, current: httpx.Response, form: Tag, origin: str,
+    *, image: SearchImage | None = None, image_url: str | None = None,
 ) -> httpx.Response:
-    file_input = form.select_one('input[type="file"][name]:not([disabled])')
-    if not file_input or form.get("method", "get").casefold() != "post":
+    if form.get("method", "get").casefold() != "post":
         raise EngineError(EngineFailure.RESPONSE)
+    files = None
+    url_name = None
+    if image is not None:
+        file_input = form.select_one('input[type="file"][name]:not([disabled])')
+        if not file_input:
+            raise EngineError(EngineFailure.RESPONSE)
+        files = {file_input["name"]: image_part(image)}
+    if image_url is not None:
+        url_input = form.select_one('input[name="url"]:not([disabled])')
+        if not url_input:
+            raise EngineError(EngineFailure.RESPONSE)
+        url_name = url_input["name"]
     target = same_origin_url(form.get("action") or str(current.url), current.url, origin)
     fields: dict[str, list[str]] = {}
     for control in form.select("input[name]:not([disabled])"):
         kind = control.get("type", "text").casefold()
         if kind in {"hidden", "text", "url"}:
-            value = control.get("value", "")
+            value = image_url if control["name"] == url_name and image_url else control.get("value", "")
         elif kind in {"checkbox", "radio"} and control.has_attr("checked"):
             value = control.get("value", "on")
         else:
@@ -142,8 +154,20 @@ async def submit_image_form(
     response = await client.post(
         target,
         data=fields,
-        files={file_input["name"]: image_part(image)},
+        files=files,
         headers={"Origin": origin, "Referer": str(current.url)},
         follow_redirects=False,
     )
     return await follow_pages(client, response, origin)
+
+
+async def submit_image_form(
+    client: httpx.AsyncClient, current: httpx.Response, form: Tag, origin: str, image: SearchImage
+) -> httpx.Response:
+    return await _submit_form(client, current, form, origin, image=image)
+
+
+async def submit_url_form(
+    client: httpx.AsyncClient, current: httpx.Response, form: Tag, origin: str, image_url: str
+) -> httpx.Response:
+    return await _submit_form(client, current, form, origin, image_url=image_url)

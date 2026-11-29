@@ -7,12 +7,13 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
-from .common import follow_pages, parse_page, similarity, submit_image_form, web_url
+from .common import follow_pages, parse_page, similarity, submit_image_form, submit_url_form, web_url
 
 
 class IQDB:
     id = "iqdb"
     name = "IQDB"
+    supports_url_search = True
 
     async def search(
         self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
@@ -30,7 +31,12 @@ class IQDB:
                 else EngineFailure.RESPONSE
             )
             raise EngineError(reason)
-        response = await submit_image_form(client, landing, form, origin, image)
+        image_url = web_url(image.image_url)
+        if image_url:
+            # 表单自带 url 输入框时可直接提交图片链接，免上传。
+            response = await submit_url_form(client, landing, form, origin, image_url)
+        else:
+            response = await submit_image_form(client, landing, form, origin, image)
         page = parse_page(response)
         result_area = page.select_one("#pages, .pages")
         if result_area is None:

@@ -61,8 +61,8 @@
     "type": "bool",
     "default": true
   },
-  "serpapi_image_host_fallback": {
-    "description": "SerpApi 搜索时图片没有公开链接，先上传到 imgbb 图床（链接公开，1 小时后自动删除，需在 SerpApi 凭据中填 imgbb_api_key）再搜索",
+  "image_host_enabled": {
+    "description": "搜图前先把图片上传到 imgbb 图床（链接公开，1 小时后自动删除），支持链接搜索的引擎直接用链接搜索、免逐个上传原图（省服务器出口带宽）；需在 SerpApi 凭据中填 imgbb_api_key",
     "type": "bool",
     "default": true
   },
