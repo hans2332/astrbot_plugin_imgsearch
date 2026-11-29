@@ -1,0 +1,7 @@
+{
+  "upload": {"status": 0, "data": {"url": "/s?sign=fixture"}},
+  "hit": "<script>window.__INITIAL_STATE__ = {\"data\":{\"similarImages\":[{\"title\":\"第一个网页\",\"fromPageUrl\":\"https://first.example/article\",\"thumbUrl\":\"https://first.example/thumb.png\"},{\"title\":\"第二个网页\",\"pageUrl\":\"https://second.example/article\"}]}};</script>",
+  "empty": "<main id='result'><p>未找到相似图片</p></main>",
+  "broken": "<main><a href='https://first.example/article'>未知站点导航</a></main>",
+  "invalid": {"status": 11, "data": {"similarImages": []}, "msg": "图片处理失败"}
+}

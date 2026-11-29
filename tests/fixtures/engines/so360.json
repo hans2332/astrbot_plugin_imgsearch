@@ -1,0 +1,7 @@
+{
+  "upload": {"code": 0, "data": {"imgkey": "t012fixture.jpg"}},
+  "hit": "<script>window.samePicData = {\"data\":{\"samePics\":[{\"title\":\"第一个网页\",\"link\":\"https://first.example/article\",\"thumb\":\"https://first.example/thumb.png\"},{\"title\":\"第二个网页\",\"page_url\":\"https://second.example/article\"}]}};</script>",
+  "empty": "<main id='result'><p>未找到相同图片</p></main>",
+  "broken": "<main><p>没有找到该图片的其它尺寸。</p><a href='https://first.example/article'>未知站点导航</a></main>",
+  "invalid": "<html><body><p>暂时无法为您识别该图片，请您尝试输入其他图片。</p></body></html>"
+}

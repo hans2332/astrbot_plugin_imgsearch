@@ -1,0 +1,8 @@
+{
+  "upload": {"blocks": [{"params": {"url": "cbir_id=fixture%2Fimage&rpt=imageview"}}]},
+  "upload_apphost": {"image_id": "fixture/image"},
+  "tabs": "<a href='/images/search?cbir_id=fixture%2Fimage&amp;rpt=imageview&amp;tab=sites'>Sites</a>",
+  "hit": "<section class='CbirSites'><div class='CbirSites-Item'><img data-src='https://first.example/thumb.png'><a class='CbirSites-ItemTitle' href='https://first.example/article'>第一个网页</a></div><div class='CbirSites-Item'><a href='https://second.example/article'>第二个网页</a></div></section>",
+  "empty": "<h2 class='CbirSites-NoResults'>No sites found</h2>",
+  "broken": "<main><a href='https://first.example/article'>未知站点导航</a></main>"
+}

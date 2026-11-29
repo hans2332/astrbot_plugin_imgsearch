@@ -1,0 +1,7 @@
+{
+  "result": "/search?p=fixture",
+  "tabs": "<a href='https://www.google.com/search?vsrid=fixture&amp;udm=44'>Visual matches</a><a href='https://first.example/not-a-result'>站点导航</a>",
+  "hit": "<div id='rso'><div class='Vd9M6'><a href='/url?q=https%3A%2F%2Ffirst.example%2Farticle'><h3>第一个网页</h3><img data-src='https://first.example/thumb.png'></a></div><div class='Vd9M6'><a href='https://second.example/article'><h3>第二个网页</h3></a></div></div>",
+  "empty": "<main><p>No visual matches found</p></main>",
+  "broken": "<main><a href='https://first.example/article'>未知站点导航</a></main>"
+}
