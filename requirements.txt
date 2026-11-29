@@ -1,2 +1,3 @@
 httpx[socks]>=0.28,<1
 Pillow>=10,<12
+beautifulsoup4>=4.12,<5

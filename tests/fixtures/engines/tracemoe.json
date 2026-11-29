@@ -1,0 +1,20 @@
+{
+  "hit": {
+    "frameCount": 100, "error": "",
+    "result": [
+      {
+        "anilist": {"id": 1234, "title": {"native": "测试动画", "romaji": "Test Anime", "english": null}},
+        "filename": "test.mp4", "episode": 3, "from": 63.5, "at": 65.1, "to": 67.0, "similarity": 0.97,
+        "video": "https://api.trace.moe/video/demo.mp4", "image": "https://api.trace.moe/image/demo.jpg"
+      },
+      {
+        "anilist": 2345, "filename": "candidate.mp4", "episode": [4, 5], "from": 91.9, "similarity": 0.81,
+        "video": "https://api.trace.moe/video/candidate.mp4"
+      }
+    ]
+  },
+  "empty": {"frameCount": 100, "error": "", "result": []},
+  "invalid": {"error": "Invalid API key"},
+  "quota": {"quota": 100, "quotaUsed": 100, "error": "Search quota depleted"},
+  "broken": {"error": "The query failed", "result": []}
+}

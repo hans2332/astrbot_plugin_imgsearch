@@ -1,0 +1,149 @@
+"""客户端共用的响应校验及同站网页表单处理。"""
+
+import math
+from collections.abc import Mapping
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from bs4 import BeautifulSoup, Tag
+
+from ..engines import EngineError, EngineFailure, SearchImage
+
+
+def check_status(response: httpx.Response) -> None:
+    if response.headers.get("cf-mitigated") == "challenge":
+        raise EngineError(EngineFailure.ACCESS)
+    reason = {
+        401: EngineFailure.CREDENTIALS,
+        403: EngineFailure.ACCESS,
+        413: EngineFailure.IMAGE,
+        429: EngineFailure.RATE_LIMIT,
+    }.get(response.status_code)
+    if reason:
+        raise EngineError(reason)
+    response.raise_for_status()
+
+
+def json_object(response: httpx.Response) -> dict:
+    try:
+        data = response.json()
+    except ValueError:
+        raise EngineError(EngineFailure.RESPONSE) from None
+    if not isinstance(data, dict):
+        raise EngineError(EngineFailure.RESPONSE)
+    return data
+
+
+def array(value: object) -> list:
+    if not isinstance(value, list):
+        raise EngineError(EngineFailure.RESPONSE)
+    return value
+
+
+def clean_text(value: object) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def similarity(value: object, scale: float = 1) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        score = float(value) / scale
+    except (OverflowError, ValueError):
+        return None
+    return score if math.isfinite(score) and 0 <= score <= 1 else None
+
+
+def web_url(value: object, base: str = "") -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    # 控制字符和反斜杠在部分浏览器中会改变 URL 的解释。
+    if any(ord(char) < 32 or char == "\\" for char in value):
+        return ""
+    try:
+        absolute = urljoin(base, value.strip())
+        split = urlsplit(absolute)
+        if split.scheme in {"https", "http"} and split.hostname and split.username is None:
+            return absolute
+    except ValueError:
+        pass
+    return ""
+
+
+def image_part(image: SearchImage) -> tuple[str, bytes, str]:
+    return image.filename, image.content, image.media_type
+
+
+def same_origin_url(value: object, base: httpx.URL, origin: str) -> str:
+    url = web_url(value, str(base))
+    if url:
+        target = httpx.URL(url)
+        expected = httpx.URL(origin)
+        if (target.scheme, target.host, target.port) == (expected.scheme, expected.host, expected.port):
+            return url
+    raise EngineError(EngineFailure.ACCESS)
+
+
+def set_cookies(
+    client: httpx.AsyncClient, origin: str, credentials: Mapping[str, str]
+) -> None:
+    host = httpx.URL(origin).host
+    for name, value in credentials.items():
+        if not value:
+            continue
+        if not value.isascii() or any(ord(char) < 33 or char in ';,"\\' for char in value):
+            raise EngineError(EngineFailure.CREDENTIALS)
+        client.cookies.set(name, value, domain=host, path="/")
+
+
+async def follow_pages(
+    client: httpx.AsyncClient, response: httpx.Response, origin: str
+) -> httpx.Response:
+    # 表单上传只跟随转换成 GET 的导航，避免重发文件或向第三方发送数据。
+    for _ in range(5):
+        if response.status_code not in {301, 302, 303, 307, 308}:
+            return response
+        if response.status_code in {307, 308} and response.request.method == "POST":
+            raise EngineError(EngineFailure.RESPONSE)
+        target = same_origin_url(response.headers.get("location"), response.url, origin)
+        response = await client.get(target, follow_redirects=False)
+    raise EngineError(EngineFailure.RESPONSE)
+
+
+def parse_page(response: httpx.Response) -> BeautifulSoup:
+    check_status(response)
+    page = BeautifulSoup(response.text, "html.parser")
+    title = clean_text(page.title.get_text()) if page.title else ""
+    if page.select_one("#challenge-form") or title.casefold() in {"just a moment...", "attention required! | cloudflare"}:
+        raise EngineError(EngineFailure.ACCESS)
+    return page
+
+
+async def submit_image_form(
+    client: httpx.AsyncClient, current: httpx.Response, form: Tag, origin: str, image: SearchImage
+) -> httpx.Response:
+    file_input = form.select_one('input[type="file"][name]:not([disabled])')
+    if not file_input or form.get("method", "get").casefold() != "post":
+        raise EngineError(EngineFailure.RESPONSE)
+    target = same_origin_url(form.get("action") or str(current.url), current.url, origin)
+    fields: dict[str, list[str]] = {}
+    for control in form.select("input[name]:not([disabled])"):
+        kind = control.get("type", "text").casefold()
+        if kind in {"hidden", "text", "url"}:
+            value = control.get("value", "")
+        elif kind in {"checkbox", "radio"} and control.has_attr("checked"):
+            value = control.get("value", "on")
+        else:
+            continue
+        fields.setdefault(control["name"], []).append(value)
+    submit = form.select_one('input[type="submit"][name]:not([disabled]), button[type="submit"][name]:not([disabled])')
+    if submit:
+        fields.setdefault(submit["name"], []).append(submit.get("value", ""))
+    response = await client.post(
+        target,
+        data=fields,
+        files={file_input["name"]: image_part(image)},
+        headers={"Origin": origin, "Referer": str(current.url)},
+        follow_redirects=False,
+    )
+    return await follow_pages(client, response, origin)

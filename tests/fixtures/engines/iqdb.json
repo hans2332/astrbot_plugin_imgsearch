@@ -1,0 +1,8 @@
+{
+  "landing": "<form action='/index.php' method='post' enctype='multipart/form-data'><input type='checkbox' name='service[]' value='1' checked><input type='checkbox' name='service[]' value='2' checked><input type='checkbox' name='service[]' value='3'><input type='file' name='file'><input name='url' value=''><input type='submit' value='Search'></form>",
+  "hit": "<div id='pages'><div><table><tr><th>Your image</th></tr><tr><td><img src='/upload.jpg'></td></tr></table></div><div><table><tr><th>Best match</th></tr><tr><td><a href='//danbooru.donmai.us/posts/123'><img src='/thumb.jpg'></a></td></tr><tr><td>91% similarity</td></tr></table></div><div><table><tr><th>Additional match</th></tr><tr><td><a href='https://yande.re/post/show/234'><img src='/second.jpg'></a></td></tr><tr><td>86% similarity</td></tr></table></div></div>",
+  "empty": "<div id='pages'><table><tr><th>No relevant matches</th></tr></table></div>",
+  "invalid_image": "<p class='err'>Unsupported image type</p>",
+  "blocked": "<form id='challenge-form'></form>",
+  "broken": "<div id='pages'><table><tr><th>Best match</th></tr><tr><td>缺少链接</td></tr></table></div>"
+}

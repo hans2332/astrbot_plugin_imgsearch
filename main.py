@@ -9,6 +9,12 @@ from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
 from astrbot.core.star.star import star_map
 
+from .imgsearch.clients.animetrace import AnimeTrace
+from .imgsearch.clients.ascii2d import Ascii2D
+from .imgsearch.clients.ehentai import EHentai
+from .imgsearch.clients.iqdb import IQDB
+from .imgsearch.clients.saucenao import SauceNAO
+from .imgsearch.clients.tracemoe import TraceMoe
 from .imgsearch.delivery import send_results
 from .imgsearch.engines import Engine, EngineRegistry, normalize, search_engines
 from .imgsearch.images import (
@@ -39,6 +45,12 @@ class ImgSearchPlugin(Star):
         super().__init__(context)
         self.config = config if config is not None else {}
         self.engines = EngineRegistry()
+        self.engines.register(SauceNAO)
+        self.engines.register(TraceMoe)
+        self.engines.register(Ascii2D)
+        self.engines.register(IQDB)
+        self.engines.register(AnimeTrace)
+        self.engines.register(EHentai)
         self.sessions = PendingSessions()
 
     async def terminate(self):
