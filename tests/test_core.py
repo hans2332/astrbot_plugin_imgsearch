@@ -231,7 +231,7 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
         assert node_texts(a_choice) == [
             "来源：来源 A\nhttps://alpha.invalid/a",
-            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\nhttps://alpha.invalid/b",
         ]
 
         private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
@@ -240,6 +240,55 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         assert calls == [("beta", second), ("alpha", first), ("alpha", second)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
+    from types import SimpleNamespace
+
+    engines_module = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.engines")
+    delivery = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.delivery")
+    hit = engines_module.SearchHit
+    results = [
+        engines_module.EngineResult(
+            SimpleNamespace(id="stub", name="引擎甲"),
+            (
+                hit("低分", "https://low.invalid", 0.50, "https://thumb.invalid/low.png"),
+                hit("最高", "https://top.invalid", 0.99, "https://thumb.invalid/top.png",
+                    verified_source=True),
+                hit("中分", "https://mid.invalid", 0.70),
+                hit("无分", "https://none.invalid"),
+            ),
+        ),
+        engines_module.EngineResult(
+            SimpleNamespace(id="bad", name="引擎乙"), error="搜索超时",
+        ),
+        engines_module.EngineResult(
+            SimpleNamespace(id="nothumb", name="引擎丙"),
+            (hit("图拉不到", "https://gone.invalid", 0.80, "https://thumb.invalid/gone.png"),),
+        ),
+    ]
+
+    async def fetch_image(url):
+        return sample() if url == "https://thumb.invalid/top.png" else None
+
+    async def scenario():
+        event = adapters("搜图")
+        await delivery.send_results(event, results, fetch_image=fetch_image)
+        nodes = event.bot.call_action.await_args.kwargs["messages"]
+        assert nodes[0]["data"]["content"][0]["data"]["text"] == "来源：最高\nhttps://top.invalid"
+        content = nodes[1]["data"]["content"]
+        assert content[0]["data"]["text"] == (
+            "引擎甲\n最高\nhttps://top.invalid\n相似度：99.0%"
+            "\nhttps://mid.invalid\nhttps://low.invalid"
+        )
+        assert content[1]["type"] == "image"
+        assert content[1]["data"]["file"].startswith("base64://")
+        assert len(nodes[2]["data"]["content"]) == 1
+        assert nodes[2]["data"]["content"][0]["data"]["text"] == "引擎乙\n失败：搜索超时"
+        assert len(nodes[3]["data"]["content"]) == 1
+        assert nodes[3]["data"]["content"][0]["data"]["text"].startswith("引擎丙\n图拉不到")
+
+    asyncio.run(scenario())
 
 
 def test_reply_and_image_plus_engine_without_trigger(plugin, adapters, fake_engines):
