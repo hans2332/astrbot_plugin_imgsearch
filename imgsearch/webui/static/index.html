@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>以图搜图</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+  <main id="login-view" class="login-view" hidden>
+    <form id="login-form" class="card login-card">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <h1>以图搜图</h1>
+      <label for="login-password">管理密码</label>
+      <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+      <button class="primary" type="submit">登录</button>
+      <p id="login-error" class="form-error" role="alert" hidden></p>
+    </form>
+  </main>
+
+  <div id="dashboard" hidden>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>以图搜图</div>
+        <nav class="tabs" role="tablist" aria-label="管理导航">
+          <button type="button" role="tab" id="tab-engines" aria-controls="engines" aria-selected="true">引擎管理</button>
+          <button type="button" role="tab" id="tab-config" aria-controls="config" aria-selected="false" tabindex="-1">全局配置</button>
+          <button type="button" role="tab" id="tab-guide" aria-controls="guide" aria-selected="false" tabindex="-1">使用教程</button>
+        </nav>
+        <button id="logout" type="button" class="secondary logout">退出登录</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <section id="engines" role="tabpanel" aria-labelledby="tab-engines">
+        <div class="page-heading">
+          <h1>引擎管理</h1>
+          <div class="button-group">
+            <button id="expand-all" type="button" class="secondary">全部展开</button>
+            <button id="collapse-all" type="button" class="secondary">全部收起</button>
+          </div>
+        </div>
+        <div class="card shared-upload">
+          <label for="shared-image">公用测试图</label>
+          <p class="hint">选定图片后，可在任意引擎面板中复用。</p>
+          <input type="file" id="shared-image" class="file-control" accept="image/*">
+        </div>
+        <div id="engine-list" class="engine-list"></div>
+      </section>
+
+      <section id="config" role="tabpanel" aria-labelledby="tab-config" hidden>
+        <div class="page-heading"><h1>全局配置</h1></div>
+        <form id="global-form" class="stack">
+          <section class="card config-card">
+            <h2>搜图触发与会话</h2>
+            <label for="trigger-words">触发词</label>
+            <textarea id="trigger-words" name="trigger_words" rows="2" aria-describedby="trigger-hint"></textarea>
+            <p id="trigger-hint" class="hint">用逗号或换行分隔。</p>
+            <fieldset>
+              <legend>默认搜索引擎组合</legend>
+              <div id="default-engines" class="engine-options"></div>
+            </fieldset>
+            <label for="session-timeout">会话等待超时（秒）</label>
+            <input id="session-timeout" name="session_timeout_seconds" type="number" min="1" step="1" required>
+          </section>
+
+          <section class="card config-card">
+            <h2>LLM 工具</h2>
+            <label class="check-label">
+              <input type="checkbox" name="llm_tool_enabled">
+              启用 <code>multi_engine_image_search</code>
+            </label>
+            <p class="hint">未点名时，并行搜索默认组合中当前已启用的引擎。</p>
+          </section>
+
+          <section class="card config-card">
+            <h2>图片同一性校验</h2>
+            <label for="threshold">相似度阈值</label>
+            <input id="threshold" name="image_similarity_threshold" type="number" min="0" max="1" step="any" required aria-describedby="threshold-hint">
+            <p id="threshold-hint" class="hint">范围为 0 至 1。数值越高，判断两张图片相同的条件越严格。</p>
+          </section>
+
+          <section class="card config-card">
+            <h2>网络与超时</h2>
+            <label for="proxy">代理地址 <span id="proxy-status" class="badge"></span></label>
+            <input id="proxy" name="proxy" type="password" placeholder="留空保持不变" autocomplete="new-password" aria-describedby="proxy-hint">
+            <p id="proxy-hint" class="hint">支持 HTTP 和 SOCKS5。未设置时直连。</p>
+            <label class="check-label"><input type="checkbox" name="clear_proxy">清除代理，改为直连</label>
+            <label for="engine-timeout">每引擎独立超时（秒）</label>
+            <input id="engine-timeout" name="engine_timeout_seconds" type="number" min="1" step="1" required>
+          </section>
+          <div class="form-actions"><button class="primary" type="submit">保存全局配置</button></div>
+        </form>
+
+        <section class="card config-card security-card">
+          <h2>WebUI 安全</h2>
+          <form id="listener-form">
+            <div class="field-grid">
+              <div>
+                <label for="listen-host">监听地址</label>
+                <input id="listen-host" name="host" type="text" required aria-describedby="host-hint">
+                <p class="hint" id="host-hint">修改后需重启 WebUI 生效。</p>
+              </div>
+              <div>
+                <label for="listen-port">监听端口</label>
+                <input id="listen-port" name="port" type="number" min="1" max="65535" step="1" required aria-describedby="port-hint">
+                <p class="hint" id="port-hint">修改后需重启 WebUI 生效。</p>
+              </div>
+            </div>
+            <p id="pending-binding" class="notice" role="status" hidden></p>
+            <div class="form-actions"><button class="secondary" type="submit">保存监听设置</button></div>
+          </form>
+          <form id="password-form" class="separated">
+            <div class="field-grid">
+              <div>
+                <label for="old-password">旧密码</label>
+                <input id="old-password" name="old_password" type="password" autocomplete="current-password" required>
+              </div>
+              <div>
+                <label for="new-password">新密码</label>
+                <input id="new-password" name="new_password" type="password" autocomplete="new-password" required>
+              </div>
+            </div>
+            <div class="form-actions"><button class="secondary" type="submit">更改管理密码</button></div>
+          </form>
+        </section>
+      </section>
+
+      <section id="guide" role="tabpanel" aria-labelledby="tab-guide" hidden>
+        <div class="page-heading"><h1>使用教程</h1></div>
+        <div class="card config-card">
+          <h2>搜图使用指南</h2>
+          <h3>关键词搜图</h3>
+          <p id="keyword-instructions"></p>
+          <h3>自然语言搜图 <span id="tool-status" class="badge"></span></h3>
+          <p id="tool-instructions"></p>
+          <div class="table-wrap">
+            <table>
+              <caption>已启用引擎</caption>
+              <thead><tr><th scope="col">名称</th><th scope="col">ID</th><th scope="col">别名</th></tr></thead>
+              <tbody id="enabled-table"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="page-heading guide-heading"><h2>引擎凭据获取指南</h2></div>
+        <div id="guide-list" class="engine-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <template id="engine-template">
+    <article class="engine-card">
+      <details>
+        <summary><span class="arrow" aria-hidden="true"></span><span class="engine-name"></span><span class="badge credential-badge"></span></summary>
+        <div class="engine-body">
+          <form class="alias-form">
+            <h3>引擎信息与别名</h3>
+            <p class="engine-id">引擎 ID <code></code></p>
+            <label>别名<input name="aliases" type="text" placeholder="用逗号分隔别名" autocomplete="off"></label>
+            <p class="form-error alias-error" aria-live="polite" hidden></p>
+            <div class="form-actions"><button type="submit" class="secondary">保存别名</button></div>
+          </form>
+          <form class="credentials-form separated" hidden>
+            <h3>凭据设置</h3>
+            <div class="credential-fields"></div>
+            <div class="form-actions"><button type="submit" class="secondary">保存凭据</button></div>
+          </form>
+          <form class="test-form separated">
+            <h3>单引擎测试</h3>
+            <label>临时更换测试图 <input type="file" name="image" class="file-control" accept="image/*"></label>
+            <div class="form-actions"><button type="submit" class="primary">测试此引擎</button></div>
+            <div class="test-result" role="status" hidden></div>
+          </form>
+        </div>
+      </details>
+      <label class="engine-switch">
+        <input type="checkbox" role="switch"><span class="switch-track" aria-hidden="true"></span>
+      </label>
+    </article>
+  </template>
+</body>
+</html>

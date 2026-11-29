@@ -108,14 +108,22 @@ def _inspect(content: bytes) -> tuple[int, str, str]:
     return fingerprint, media_type, image_format.lower()
 
 
+async def inspect_image(content: bytes, label: str) -> tuple[SearchImage, int]:
+    try:
+        fingerprint, media_type, extension = await asyncio.to_thread(_inspect, content)
+    except (OSError, ValueError, PillowImage.DecompressionBombError) as exc:
+        logger.warning("%s解码失败（%s）", label, type(exc).__name__)
+        raise ImageError(f"无法读取或解码{label}，请重新发送图片。") from None
+    return SearchImage(content, media_type, f"image.{extension}"), fingerprint
+
+
 async def _load(value: str, label: str) -> tuple[SearchImage, int]:
     try:
         content = await _read_image(value)
-        fingerprint, media_type, extension = await asyncio.to_thread(_inspect, content)
-    except (OSError, ValueError, TimeoutError, httpx.HTTPError, PillowImage.DecompressionBombError) as exc:
-        logger.warning("%s读取或解码失败（%s）", label, type(exc).__name__)
+    except (OSError, ValueError, TimeoutError, httpx.HTTPError) as exc:
+        logger.warning("%s读取失败（%s）", label, type(exc).__name__)
         raise ImageError(f"无法读取或解码{label}，请重新发送图片。") from None
-    return SearchImage(content, media_type, f"image.{extension}"), fingerprint
+    return await inspect_image(content, label)
 
 
 async def reference_hash(attachment: Attachment) -> int:

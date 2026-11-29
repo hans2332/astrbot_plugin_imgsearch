@@ -31,6 +31,7 @@ from .imgsearch.images import (
     verified_image,
 )
 from .imgsearch.sessions import PendingImage, PendingSessions, SessionKey
+from .imgsearch.webui.server import WebUI
 
 TOOL_NAME = "multi_engine_image_search"
 HANDLED = "astrbot_plugin_imgsearch.handled"
@@ -64,9 +65,14 @@ class ImgSearchPlugin(Star):
         self.engines.register(SogouImages)
         self.engines.register(So360Images)
         self.sessions = PendingSessions()
+        self.webui = WebUI(self.config, self.engines)
+
+    async def initialize(self):
+        await self.webui.start()
 
     async def terminate(self):
         self.sessions.clear()
+        await self.webui.stop()
 
     def _number(self, key: str, default: float, minimum: float, maximum: float = math.inf) -> float:
         value = self.config.get(key, default)
