@@ -141,7 +141,7 @@ function showLogin(message = "") {
   listenerForm.reset();
   passwordForm.reset();
   byId("shared-image").value = "";
-  for (const id of ["engine-list", "default-engines", "guide-list", "enabled-table", "toasts"]) {
+  for (const id of ["engine-list", "default-engines", "enabled-table", "toasts"]) {
     byId(id).replaceChildren();
   }
   rows.clear();
@@ -373,28 +373,21 @@ function mountEngine(engine) {
       bar.hidden = false;
     });
   });
+  mountGuide(card.querySelector(".credential-guide"), engine.guide);
   byId("engine-list").append(card);
 }
 
-function mountGuide(engine) {
-  const card = textNode("details", "", "engine-card guide-card");
-  const title = textNode("summary");
-  const arrow = textNode("span", "", "arrow");
-  arrow.setAttribute("aria-hidden", "true");
-  title.append(arrow, textNode("span", engine.name, "engine-name"));
-  const body = textNode("div", "", "engine-body");
-  if (engine.guide) {
-    const link = textNode("a", "打开官网");
-    const site = new URL(engine.guide.url);
-    if (site.protocol === "https:") link.href = site.href;
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
-    const steps = textNode("ol", "", "guide-steps");
-    for (const step of engine.guide.steps) steps.append(textNode("li", step));
-    body.append(link, steps);
+function mountGuide(panel, guide) {
+  if (!guide) return;
+  const site = new URL(guide.url);
+  if (site.protocol === "https:") {
+    const link = panel.querySelector(".guide-site");
+    link.href = site.href;
+    link.hidden = false;
   }
-  card.append(title, body);
-  byId("guide-list").append(card);
+  const steps = panel.querySelector(".guide-steps");
+  for (const step of guide.steps) steps.append(textNode("li", step));
+  panel.hidden = false;
 }
 
 function mountDefaultOption(engine) {
@@ -413,13 +406,14 @@ function mountDefaultOption(engine) {
 function renderEngines(engines) {
   for (const engine of engines) {
     mountEngine(engine);
-    mountGuide(engine);
     mountDefaultOption(engine);
   }
 }
 
 function setOpen(value) {
-  for (const details of byId("engine-list").querySelectorAll("details")) details.open = value;
+  for (const details of byId("engine-list").querySelectorAll(".engine-card > details")) {
+    details.open = value;
+  }
 }
 byId("expand-all").addEventListener("click", () => setOpen(true));
 byId("collapse-all").addEventListener("click", () => setOpen(false));
