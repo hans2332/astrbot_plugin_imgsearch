@@ -164,7 +164,10 @@ class ImgSearchPlugin(Star):
             timeout=self._number("engine_timeout_seconds", 25, 0.001),
             credentials=self.config.get("credentials", {}),
             engine_options={
-                "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))}
+                "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
+                "serpapi": {
+                    "image_host_fallback": bool(self.config.get("serpapi_image_host_fallback", True))
+                },
             },
         )
         await send_results(event, results)
