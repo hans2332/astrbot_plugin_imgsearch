@@ -1,0 +1,79 @@
+{
+  "hit": {
+    "header": {
+      "status": 0,
+      "minimum_similarity": 65
+    },
+    "results": [
+      {
+        "header": {
+          "index_name": "Pixiv",
+          "similarity": "95.25",
+          "thumbnail": "https://saucenao.com/thumb.jpg"
+        },
+        "data": {
+          "title": "测试插画",
+          "pixiv_id": 1234,
+          "ext_urls": [
+            "https://www.pixiv.net/en/artworks/1234"
+          ]
+        }
+      },
+      {
+        "header": {
+          "index_name": "Danbooru",
+          "similarity": "92.00"
+        },
+        "data": {
+          "source": "",
+          "ext_urls": [
+            "https://danbooru.donmai.us/posts/15"
+          ]
+        }
+      }
+    ]
+  },
+  "empty": {
+    "header": {
+      "status": 0,
+      "minimum_similarity": "65"
+    },
+    "results": [
+      {
+        "header": {
+          "similarity": "42.00"
+        },
+        "data": {
+          "title": "低分候选",
+          "ext_urls": [
+            "https://www.pixiv.net/artworks/42"
+          ]
+        }
+      }
+    ]
+  },
+  "invalid": {
+    "header": {
+      "status": -1,
+      "message": "Invalid API key"
+    }
+  },
+  "quota": {
+    "header": {
+      "status": -1,
+      "message": "Daily search limit exceeded"
+    }
+  },
+  "broken": {
+    "header": {
+      "status": 0
+    },
+    "results": null
+  },
+  "quota_http": {
+    "header": {
+      "status": -1,
+      "message": "Daily search limit exceeded"
+    }
+  }
+}

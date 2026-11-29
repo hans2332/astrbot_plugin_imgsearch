@@ -40,12 +40,12 @@
 
 ## 阶段 3　第一梯队引擎
 
-- [ ] **3.1　SauceNAO。** 使用官方 API 与注册 key，区分命中、无匹配、凭据错误和配额耗尽。[官网](https://saucenao.com/)
-- [ ] **3.2　TraceMoe。** 使用官方 API，支持可选 key，首条结果保留番名、集数和时间点。[官网](https://trace.moe/) · [API 文档](https://soruly.github.io/trace.moe-api/)
-- [ ] **3.3　Ascii2D。** 按官网表单流程搜索，分别配置浏览器会话的必填 `_session_id` 与选填 `cf_clearance`，识别会话失效。[官网](https://ascii2d.net/)
-- [ ] **3.4　IQDB。** 使用免凭据的网页上传表单，区分有效匹配和无匹配页面。[官网](https://iqdb.org/)
-- [ ] **3.5　AnimeTrace。** 使用官方 API，按响应实际提供的角色或作品字段生成结果。[官网](https://www.animetrace.com/)
-- [ ] **3.6　E-Hentai。** 接入官网图片搜索，独立配置 `ipb_member_id`、`ipb_pass_hash`、`igneous`，识别鉴权失败。[官网](https://e-hentai.org/)
+- [x] **3.1　SauceNAO。** 使用官方 API 与注册 key，区分命中、无匹配、凭据错误和配额耗尽。[官网](https://saucenao.com/)
+- [x] **3.2　TraceMoe。** 使用官方 API，支持可选 key，首条结果保留番名、集数和时间点。[官网](https://trace.moe/) · [API 文档](https://soruly.github.io/trace.moe-api/)
+- [x] **3.3　Ascii2D。** 按官网表单流程搜索，分别配置浏览器会话的必填 `_session_id` 与选填 `cf_clearance`，识别会话失效。[官网](https://ascii2d.net/)
+- [x] **3.4　IQDB。** 使用免凭据的网页上传表单，区分有效匹配和无匹配页面。[官网](https://iqdb.org/)
+- [x] **3.5　AnimeTrace。** 使用官方 API，按响应实际提供的角色或作品字段生成结果。[官网](https://www.animetrace.com/)
+- [x] **3.6　E-Hentai。** 接入官网图片搜索，独立配置 `ipb_member_id`、`ipb_pass_hash`、`igneous`，识别鉴权失败。[官网](https://e-hentai.org/)
 
 **交付物**　六个已注册客户端及各自的离线响应样本。
 

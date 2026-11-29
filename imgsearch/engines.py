@@ -29,6 +29,9 @@ class SearchHit:
 
 class EngineFailure(Enum):
     CREDENTIALS = "凭据缺失或无效"
+    SESSION = "网页会话已失效，请更新 Cookie"
+    IMAGE = "引擎不接受此图片或其参数"
+    UNAVAILABLE = "引擎繁忙或维护中"
     RATE_LIMIT = "请求额度或频率受限"
     RESPONSE = "无法解析引擎响应"
     ACCESS = "引擎限制了访问"

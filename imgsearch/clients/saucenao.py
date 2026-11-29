@@ -1,0 +1,100 @@
+"""SauceNAO 官方 JSON 图片搜索。"""
+
+import re
+from collections.abc import Mapping
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+
+from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
+from .common import array, check_status, clean_text, image_part, json_object, similarity, web_url
+
+
+class SauceNAO:
+    id = "saucenao"
+    name = "SauceNAO"
+
+    async def search(
+        self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str]
+    ) -> list[SearchHit]:
+        key = credentials.get("api_key", "").strip()
+        if not key:
+            raise EngineError(EngineFailure.CREDENTIALS)
+        response = await client.post(
+            "https://saucenao.com/search.php",
+            params={"output_type": 2, "db": 999, "numres": 6, "api_key": key},
+            files={"file": image_part(image)},
+            follow_redirects=False,
+        )
+        if response.status_code == 429:
+            raise EngineError(EngineFailure.RATE_LIMIT)
+        if response.headers.get("cf-mitigated") == "challenge":
+            raise EngineError(EngineFailure.ACCESS)
+        # 某些 API 错误也使用 JSON 响应头中的 message。
+        try:
+            payload = json_object(response)
+        except EngineError:
+            check_status(response)
+            raise
+        header = payload.get("header")
+        if not isinstance(header, dict) or type(header.get("status")) is not int:
+            check_status(response)
+            raise EngineError(EngineFailure.RESPONSE)
+        status = header["status"]
+        if status != 0:
+            message = clean_text(header.get("message")).casefold()
+            if any(word in message for word in ("limit", "quota", "too many searches")):
+                raise EngineError(EngineFailure.RATE_LIMIT)
+            key_errors = ("api key", "api_key", "invalid key", "incorrect key")
+            if response.status_code == 401 or any(word in message for word in key_errors):
+                raise EngineError(EngineFailure.CREDENTIALS)
+            check_status(response)
+            if status < 0:
+                raise EngineError(EngineFailure.RESPONSE)
+        check_status(response)
+
+        rows = array(payload.get("results"))
+        minimum_score = similarity(header.get("minimum_similarity"), 100)
+        hits = []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise EngineError(EngineFailure.RESPONSE)
+            match, data = row.get("header"), row.get("data")
+            if not isinstance(match, dict) or not isinstance(data, dict):
+                raise EngineError(EngineFailure.RESPONSE)
+            score = similarity(match.get("similarity"), 100)
+            if score is None:
+                raise EngineError(EngineFailure.RESPONSE)
+            if minimum_score is not None and score < minimum_score:
+                continue
+            links = [url for value in array(data.get("ext_urls", [])) if (url := web_url(value))]
+            title = next(
+                (text for field in ("title", "eng_name", "jp_name", "source", "material")
+                 if (text := clean_text(data.get(field)))),
+                "",
+            )
+            pixiv_link = next((link for url in links if (link := _pixiv_work(url, data.get("pixiv_id")))), "")
+            url = pixiv_link or next(iter(links), "") or web_url(data.get("source"))
+            if not url:
+                # 有的索引只提供作品名。网站入口可供复核，不能作为原图出处。
+                url = "https://saucenao.com/"
+            hits.append(SearchHit(
+                title or clean_text(match.get("index_name")) or self.name,
+                url,
+                score,
+                web_url(match.get("thumbnail")) or None,
+                verified_source=bool(pixiv_link and score >= 0.90),
+            ))
+        return hits
+
+
+def _pixiv_work(url: str, pixiv_id: object) -> str:
+    parts = urlsplit(url)
+    if parts.hostname not in {"www.pixiv.net", "pixiv.net"} or not re.fullmatch(r"[1-9][0-9]*", str(pixiv_id)):
+        return ""
+    match = re.fullmatch(r"/(?:[a-z]{2}/)?artworks/([0-9]+)/?", parts.path)
+    if match and match[1] == str(pixiv_id):
+        return url
+    if parts.path == "/member_illust.php" and parse_qs(parts.query).get("illust_id") == [str(pixiv_id)]:
+        return f"https://www.pixiv.net/artworks/{pixiv_id}"
+    return ""
