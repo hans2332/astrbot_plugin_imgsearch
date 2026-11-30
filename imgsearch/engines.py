@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Protocol
+from urllib.parse import urlparse
 
 import httpx
 from astrbot.api import logger
@@ -132,6 +133,14 @@ def _is_public_url(value: object) -> bool:
     return isinstance(value, str) and value.startswith(("https://", "http://"))
 
 
+def _is_imgbb_url(url: str | None) -> bool:
+    try:
+        parsed = urlparse(url or "")
+        return parsed.scheme in ("http", "https") and parsed.hostname == "i.ibb.co"
+    except ValueError:
+        return False
+
+
 async def search_engines(
     engines: Sequence[Engine],
     image: SearchImage,
@@ -144,19 +153,21 @@ async def search_engines(
     image_host_key: str = "",
 ) -> list[EngineResult]:
     effective = image
-    if image_host and not _is_public_url(image.image_url):
-        # 只传图床一次：支持链接搜索的引擎共用这条公开链接，不再逐个上传原图。
-        key = image_host_key.strip()
-        if key and any(getattr(engine, "supports_url_search", False) for engine in engines):
+    key = image_host_key.strip()
+    if (
+        image_host and key and image.content
+        and not _is_imgbb_url(image.image_url)
+        and any(getattr(engine, "supports_url_search", False) for engine in engines)
+    ):
+        # QQ 等来源的签名链接可能只对机器人可读，各引擎共用一次上传得到的直链。
+        try:
+            async with asyncio.timeout(timeout):
+                async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
+                    hosted_url = await upload_imgbb(image.content, client, key)
+        except Exception:
             hosted_url = ""
-            try:
-                async with asyncio.timeout(timeout):
-                    async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
-                        hosted_url = await upload_imgbb(image.content, client, key)
-            except Exception:
-                hosted_url = ""
-            if hosted_url:
-                effective = replace(image, image_url=hosted_url)
+        if hosted_url:
+            effective = replace(image, image_url=hosted_url)
 
     async def attempt(engine: Engine, target: SearchImage) -> EngineResult:
         try:
