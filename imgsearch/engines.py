@@ -5,12 +5,15 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
+from time import monotonic
 from typing import Protocol
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+from uuid import uuid4
 
 import httpx
 from astrbot.api import logger
 
+from .diagnostics import failure_detail
 from .hosting import upload_imgbb
 
 
@@ -44,9 +47,10 @@ class EngineFailure(Enum):
 
 
 class EngineError(Exception):
-    def __init__(self, reason: EngineFailure):
+    def __init__(self, reason: EngineFailure, *, detail: str = ""):
         super().__init__(reason.value)
         self.reason = reason
+        self.detail = detail
 
 
 class Engine(Protocol):
@@ -129,6 +133,20 @@ class EngineRegistry:
 _TIMEOUT_REASON = "搜索超时"
 
 
+def _failure_reason(exc: Exception) -> str:
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return _TIMEOUT_REASON
+    if isinstance(exc, EngineError):
+        return exc.reason.value
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"引擎返回 HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.ProxyError):
+        return "代理连接失败"
+    if isinstance(exc, httpx.RequestError):
+        return f"请求失败（{type(exc).__name__}）"
+    return f"搜索失败（{type(exc).__name__}）"
+
+
 def _is_public_url(value: object) -> bool:
     return isinstance(value, str) and value.startswith(("https://", "http://"))
 
@@ -152,6 +170,7 @@ async def search_engines(
     image_host: bool = False,
     image_host_key: str = "",
 ) -> list[EngineResult]:
+    search_id = uuid4().hex[:12]
     effective = image
     key = image_host_key.strip()
     if (
@@ -169,32 +188,63 @@ async def search_engines(
         if hosted_url:
             effective = replace(image, image_url=hosted_url)
 
-    async def attempt(engine: Engine, target: SearchImage) -> EngineResult:
+    secrets = [value for config in credentials.values() for value in config.values() if isinstance(value, str)]
+    secrets.extend([key, image.image_url or "", effective.image_url or ""])
+    if proxy:
+        try:
+            parsed = urlparse(proxy)
+            secrets.extend(unquote(v) for v in (parsed.username, parsed.password) if v)
+        except ValueError:
+            pass
+
+    async def attempt(engine: Engine, target: SearchImage, number: int) -> EngineResult:
+        started = monotonic()
+        mode = "file"
+        if getattr(engine, "requires_image_url", False) or (
+            getattr(engine, "supports_url_search", False) and _is_public_url(target.image_url)
+        ):
+            mode = "url"
+        source = "none"
+        if mode == "url" and target.image_url:
+            source = "imgbb" if _is_imgbb_url(target.image_url) else "original"
+        last_response = None
+
+        async def begin_request(request: httpx.Request) -> None:
+            # 多步网页搜索中，当前请求断连时不能把上一步的响应当作失败原因。
+            nonlocal last_response
+            last_response = None
+
+        async def remember_response(response: httpx.Response) -> None:
+            nonlocal last_response
+            last_response = response
+
         try:
             async with asyncio.timeout(timeout):
                 # 独立客户端隔离各引擎的 Cookie 和连接状态。
                 async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
+                    client.event_hooks["request"].append(begin_request)
+                    client.event_hooks["response"].append(remember_response)
                     options = engine_options.get(engine.id) if engine_options else None
                     hits = await engine.search(target, client, credentials.get(engine.id, {}), options)
-                    return EngineResult(engine, tuple(hits))
-        except (TimeoutError, httpx.TimeoutException):
-            reason = _TIMEOUT_REASON
-        except EngineError as exc:
-            reason = exc.reason.value
-        except httpx.HTTPStatusError as exc:
-            reason = f"引擎返回 HTTP {exc.response.status_code}"
-        except httpx.ProxyError:
-            reason = "代理连接失败"
-        except httpx.RequestError as exc:
-            reason = f"请求失败（{type(exc).__name__}）"
+                    result = EngineResult(engine, tuple(hits))
         except Exception as exc:
-            reason = f"搜索失败（{type(exc).__name__}）"
-        # 异常原文可能包含 URL 查询参数、代理密码或 Cookie。
-        logger.warning("引擎 %s：%s", engine.id, reason)
-        return EngineResult(engine, error=reason)
+            reason = _failure_reason(exc)
+            logger.warning(
+                "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=0 reason=%s detail=%s",
+                search_id, engine.id, number, mode, source, (monotonic() - started) * 1000,
+                reason, failure_detail(exc, last_response, secrets),
+            )
+            return EngineResult(engine, error=reason)
+        logger.info(
+            "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=%d",
+            search_id, engine.id, number, mode, source, (monotonic() - started) * 1000, len(result.hits),
+        )
+        return result
 
     async def run(engine: Engine) -> EngineResult:
-        result = await attempt(engine, effective)
+        started = monotonic()
+        attempts = 1
+        result = await attempt(engine, effective, attempts)
         if (
             result.error is not None
             and result.error != _TIMEOUT_REASON
@@ -203,7 +253,13 @@ async def search_engines(
             and _is_public_url(effective.image_url)
         ):
             # 引擎没能使用链接（例如抓取失败）时回退到文件直传，即原有行为。
-            return await attempt(engine, replace(image, image_url=None))
+            attempts += 1
+            result = await attempt(engine, replace(image, image_url=None), attempts)
+        logger.info(
+            "搜图 %s engine=%s final=%s attempts=%d elapsed_ms=%.0f hits=%d",
+            search_id, engine.id, "failed" if result.error else "ok", attempts,
+            (monotonic() - started) * 1000, len(result.hits),
+        )
         return result
 
     return await asyncio.gather(*(run(engine) for engine in engines))

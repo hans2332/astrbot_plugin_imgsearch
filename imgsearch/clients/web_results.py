@@ -32,17 +32,17 @@ def report_gate_message(message: object) -> None:
         "captcha", "verify you are human", "human verification", "unusual traffic",
         "robot check", "人机验证", "安全验证", "验证码", "проверка капчи",
     )):
-        raise EngineError(EngineFailure.CAPTCHA)
+        raise EngineError(EngineFailure.CAPTCHA, detail=clean_text(message))
     if any(word in text for word in (
         "session expired", "login required", "please log in", "sign in to continue", "before you continue to google",
         "会话已过期", "会话失效", "请先登录", "登录过期",
     )):
-        raise EngineError(EngineFailure.SESSION)
+        raise EngineError(EngineFailure.SESSION, detail=clean_text(message))
     if any(word in text for word in (
         "access denied", "forbidden", "request blocked", "temporarily blocked",
         "automated requests", "访问受限", "拒绝访问", "请求被拦截",
     )):
-        raise EngineError(EngineFailure.ACCESS)
+        raise EngineError(EngineFailure.ACCESS, detail=clean_text(message))
 
 
 def check_json_status(data: dict) -> None:
