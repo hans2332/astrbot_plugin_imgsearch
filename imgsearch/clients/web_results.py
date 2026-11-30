@@ -20,7 +20,8 @@ def _gate_url(url: httpx.URL) -> None:
     ):
         raise EngineError(EngineFailure.CAPTCHA)
     if (
-        url.host in {"consent.google.com", "accounts.google.com", "passport.yandex.com"}
+        url.host in {"consent.google.com", "accounts.google.com", "passport.yandex.com", "passport.yandex.ru"}
+        or (url.host or "").endswith((".passport.yandex.com", ".passport.yandex.ru"))
         or path in {"/login", "/signin", "/sign-in", "/consent"}
     ):
         raise EngineError(EngineFailure.SESSION)
@@ -29,7 +30,8 @@ def _gate_url(url: httpx.URL) -> None:
 def report_gate_message(message: object) -> None:
     text = clean_text(message).casefold()
     if any(word in text for word in (
-        "captcha", "verify you are human", "human verification", "unusual traffic",
+        "captcha", "smartcaptcha", "verify you are human", "human verification", "unusual traffic",
+        "are you not a robot", "i'm not a robot", "вы не робот",
         "robot check", "人机验证", "安全验证", "验证码", "проверка капчи",
     )):
         raise EngineError(EngineFailure.CAPTCHA, detail=clean_text(message))
@@ -50,18 +52,18 @@ def check_json_status(data: dict) -> None:
     codes = [data[key] for key in ("status", "code", "errno") if key in data]
     valid_codes = (None, 0, "0", 200, "200", "ok", "success")
     if data.get("error") or any(type(code) is bool or code not in valid_codes for code in codes):
-        raise EngineError(EngineFailure.RESPONSE)
+        raise EngineError(EngineFailure.RESPONSE, branch="json_status")
 
 
 def engine_url(value: object, base: httpx.URL, hosts: frozenset[str]) -> httpx.URL:
     # 用于发送请求的 URL 只允许当前引擎预先列出的 HTTPS 主机。
     url = web_url(value, str(base))
     if not url:
-        raise EngineError(EngineFailure.RESPONSE)
+        raise EngineError(EngineFailure.RESPONSE, branch="engine_url")
     try:
         target = httpx.URL(url)
     except httpx.InvalidURL:
-        raise EngineError(EngineFailure.RESPONSE) from None
+        raise EngineError(EngineFailure.RESPONSE, branch="engine_url") from None
     _gate_url(target)
     if target.scheme != "https" or target.host not in hosts or target.port not in {None, 443}:
         raise EngineError(EngineFailure.ACCESS)
@@ -81,7 +83,11 @@ def check_web_response(response: httpx.Response) -> BeautifulSoup | None:
     media = response.headers.get("content-type", "").casefold()
     if "html" in media or response.content.lstrip().startswith(b"<"):
         soup = BeautifulSoup(response.text, "html.parser")
-        if soup.select_one('#captcha-form, #challenge-form, form[action*="captcha"], .g-recaptcha, #captcha'):
+        if soup.select_one(
+            '#captcha-form, #challenge-form, form[action*="captcha"], '
+            '.g-recaptcha, .h-captcha, .cf-turnstile, #captcha, '
+            '.CheckboxCaptcha, .SmartCaptcha, input[name="smart-token"], script[src*="smartcaptcha"]'
+        ):
             raise EngineError(EngineFailure.CAPTCHA)
         if soup.select_one('form[action*="login"] input[type="password"], form[action*="signin"] input[type="password"]'):
             raise EngineError(EngineFailure.SESSION)
@@ -106,12 +112,12 @@ async def follow_result(
         target = engine_url(response.headers.get("location"), response.url, hosts)
         if response.status_code in {307, 308} and response.request.method not in {"GET", "HEAD"}:
             # 不自动重复提交图片。
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="redirect_post")
         response = await client.get(
             target, headers={"Referer": str(response.url.copy_with(query=None))},
             follow_redirects=False,
         )
-    raise EngineError(EngineFailure.RESPONSE)
+    raise EngineError(EngineFailure.RESPONSE, branch="redirect_limit")
 
 
 async def get_result(

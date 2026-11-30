@@ -26,11 +26,9 @@ class IQDB:
         landing = await follow_pages(client, await client.get(origin, follow_redirects=False), origin)
         form = parse_page(landing).select_one('form:has(input[type="file"][name])')
         if form is None:
-            reason = (
-                EngineFailure.ACCESS if landing.url.params.get("botcheck") == "failed"
-                else EngineFailure.RESPONSE
-            )
-            raise EngineError(reason)
+            if landing.url.params.get("botcheck") == "failed":
+                raise EngineError(EngineFailure.ACCESS)
+            raise EngineError(EngineFailure.RESPONSE, branch="landing_form")
         image_url = web_url(image.image_url)
         if image_url:
             # 表单自带 url 输入框时可直接提交图片链接，免上传。
@@ -44,7 +42,7 @@ class IQDB:
                 raise EngineError(EngineFailure.ACCESS)
             if error := page.select_one(".err, #err"):
                 raise EngineError(EngineFailure.IMAGE, detail=error.get_text(" ", strip=True))
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="result_area")
 
         hits = []
         empty = False
@@ -61,7 +59,7 @@ class IQDB:
             match = re.search(r"(\d+(?:\.\d+)?)\s*%\s*similarity", score_text, re.I)
             score = similarity(match[1], 100) if match else None
             if not url or urlsplit(url).hostname in {"iqdb.org", "www.iqdb.org"} or score is None:
-                raise EngineError(EngineFailure.RESPONSE)
+                raise EngineError(EngineFailure.RESPONSE, branch="result_row")
             thumbnail = link.select_one("img[src]")
             thumbnail_url = web_url(thumbnail.get("src"), origin) if thumbnail else ""
             title = link.get_text(" ", strip=True)
@@ -72,5 +70,5 @@ class IQDB:
                 thumbnail_url or None,
             ))
         if not (hits or empty):
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="result_tables")
         return hits

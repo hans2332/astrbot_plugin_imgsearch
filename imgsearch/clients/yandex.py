@@ -53,16 +53,16 @@ class YandexImages:
             check_json_status(payload)
             link = _search_link(payload)
             if not link:
-                raise EngineError(EngineFailure.RESPONSE, detail="upload_json: missing result link")
+                raise EngineError(EngineFailure.RESPONSE, detail="upload_json: missing result link", branch="upload_json_link")
             if link.startswith(("cbir_id=", "rpt=")):
                 link = f"/images/search?{link}"
             url = engine_url(link, response.url, HOSTS)
             if url.path != "/images/search":
-                raise EngineError(EngineFailure.RESPONSE)
+                raise EngineError(EngineFailure.RESPONSE, branch="upload_json_path")
             response = await get_result(client, url, HOSTS, referer=REFERER)
             page = check_web_response(response)
         if page is None or response.url.path != "/images/search":
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="search_page_path")
 
         hits = _parse_sites(page, str(response.url))
         if hits:
@@ -72,20 +72,21 @@ class YandexImages:
         if sites and response.url.params.get("tab") != "sites":
             url = engine_url(sites.get("href"), response.url, HOSTS)
             if url.path != "/images/search":
-                raise EngineError(EngineFailure.RESPONSE)
+                raise EngineError(EngineFailure.RESPONSE, branch="sites_tab_path")
             response = await get_result(client, url, HOSTS, referer=REFERER)
             page = check_web_response(response)
             if page is None or response.url.path != "/images/search":
-                raise EngineError(EngineFailure.RESPONSE)
+                raise EngineError(EngineFailure.RESPONSE, branch="sites_tab_page")
             hits = _parse_sites(page, str(response.url))
             if hits:
                 return hits
         if is_empty_page(page, ".CbirSites-NoResults, .CbirEmpty, .EmptyPage, h1, h2", (
-            "no similar images", "no sites found", "no matches", "ничего не найдено", "похожие изображения не найдены",
+            "no similar images", "no sites found", "no matches", "no matching images found",
+            "ничего не найдено", "похожие изображения не найдены",
+            "未找到相似图片", "没有找到相似图片", "找不到相似圖片", "沒有找到相似圖片",
         )):
             return []
-        title = page.title.get_text(" ", strip=True)[:160] if page.title else "(无标题)"
-        raise EngineError(EngineFailure.RESPONSE, detail=f"result_page: title={title}")
+        raise EngineError(EngineFailure.RESPONSE, branch="result_page_sites")
 
 
 def _search_link(payload: dict) -> str:
