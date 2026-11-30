@@ -386,3 +386,76 @@ def test_engine_timeout_is_total_budget_across_retries(runtime):
         assert eng.attempts == 2
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+def test_verify_downscales_to_512_and_display_uses_full_size_chain_with_fallback_log(runtime, caplog):
+    engines = importlib.import_module(ENGINES_MOD)
+    delivery = importlib.import_module(DELIVERY_MOD)
+    verify = importlib.import_module(VERIFY_MOD)
+
+    # 构造 1000x800 大图，核验前必须压到长边 <= 512
+    big_img = PillowImage.new("RGB", (1000, 800), color=(40, 120, 200))
+    big_buf = BytesIO()
+    big_img.save(big_buf, format="JPEG", quality=90)
+    big_bytes = big_buf.getvalue()
+
+    thumb_bytes = _make_png("query")
+    seen_embed_sizes = []
+
+    def embed_fn(data: bytes, _n: int) -> list[float]:
+        with PillowImage.open(BytesIO(data)) as raw:
+            seen_embed_sizes.append(raw.size)
+        return [1.0, 0.0]
+
+    local_backend = _StubBackend("local", embed_fn)
+
+    async def fetch_fn(url: str) -> bytes | None:
+        if url == "https://thumb.example/small.jpg":
+            return thumb_bytes
+        if url == "https://cdn.example/original.jpg":
+            return big_bytes
+        return None
+
+    async def og_fn(page_url: str) -> bytes | None:
+        if page_url == "https://site.example/with-og":
+            return big_bytes
+        return None
+
+    async def scenario():
+        fetcher = verify.ImageFetcher(fetch_fn=fetch_fn, fetch_og_fn=og_fn)
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(api_key="", top_k=3),
+            fetcher,
+            big_bytes,
+            local_backend=local_backend,
+        )
+        # 1) 验证核验前压到 <= 512，且 preview_bytes 不被核验字节填充
+        verified = await verifier.verify_hits(
+            "yx",
+            [engines.SearchHit("大图候选", "https://site.example/with-og", thumbnail="https://thumb.example/small.jpg")],
+            search_id="p10split",
+        )
+        assert verified[0].preview_bytes is None
+        assert all(max(w, h) <= 512 for w, h in seen_embed_sizes)
+
+        # 2) 验证展示取图优先 og:image 大图（而非缩略图），且无大图时才回退缩略图并记日志
+        fallback_hit = engines.SearchHit(
+            "仅缩略图", "https://site.example/no-og", thumbnail="https://thumb.example/small.jpg"
+        )
+        results = [
+            engines.EngineResult(SimpleNamespace(id="og", name="OGEng"), (verified[0],)),
+            engines.EngineResult(SimpleNamespace(id="fb", name="FBEneg"), (fallback_hit,)),
+        ]
+        ordered = delivery.order_results(results)
+        tops = [delivery._engine_block_parts(r)[2] for r in ordered]
+        imgs = await delivery._resolve_images(
+            ordered, tops, fetch_image=None, image_fetcher=fetcher, search_id="p10split",
+        )
+        assert imgs[0] == big_bytes
+        assert imgs[1] == thumb_bytes
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+    assert "stage=display_image engine=fb source=thumbnail_fallback" in caplog.text
+    assert "stage=display_image engine=og source=thumbnail_fallback" not in caplog.text

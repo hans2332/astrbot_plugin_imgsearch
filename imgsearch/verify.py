@@ -70,6 +70,26 @@ def _cosine(a: list[float], b: list[float]) -> float:
     return float(np.dot(np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)))
 
 
+def _downscale_for_verify(data: bytes, max_side: int = 512) -> bytes:
+    """发送核验后端前将图片等比压到长边 <= 512 像素。"""
+    try:
+        with PillowImage.open(BytesIO(data)) as raw:
+            img = ImageOps.exif_transpose(raw).convert("RGB")
+            w, h = img.size
+            if max(w, h) <= max_side:
+                return data
+            if w >= h:
+                nw, nh = max_side, max(1, round(h * max_side / w))
+            else:
+                nw, nh = max(1, round(w * max_side / h)), max_side
+            resized = img.resize((nw, nh), PillowImage.Resampling.LANCZOS)
+            buf = BytesIO()
+            resized.save(buf, format="JPEG", quality=90)
+            return buf.getvalue()
+    except Exception:
+        return data
+
+
 def _three_views(data: bytes) -> list[bytes]:
     """生成全图、中心 70%、中心 50% 三个视角的图片字节。"""
     views = [data]
@@ -228,20 +248,46 @@ class ImageFetcher:
             return None
         return await self.fetch_image(og_url)
 
-    async def fetch_hit_image(self, hit, *, prefer_original: bool) -> bytes | None:
-        """按优先级获取候选图字节：prefer_original=True 用于核验（原图优先），False 用于展示兜底。"""
-        if getattr(hit, "preview_bytes", None):
-            return hit.preview_bytes
+    async def fetch_verify_image(self, hit) -> bytes | None:
+        """核验取图：只取缩略图级尺寸（缩略图优先，无缩略图时依次试直链与 og:image）。"""
         direct = getattr(hit, "image_url", None) or (hit.url if is_direct_image_url(hit.url) else None)
         thumb = getattr(hit, "thumbnail", None)
-        order = (direct, thumb) if prefer_original else (thumb, direct)
-        for url in dict.fromkeys(u for u in order if u):
+        for url in dict.fromkeys(u for u in (thumb, direct) if u):
             data = await self.fetch_image(url)
             if data:
                 return data
         if hit.url and hit.url.startswith(("http://", "https://")) and not is_direct_image_url(hit.url):
             return await self.fetch_og_image(hit.url)
         return None
+
+    async def fetch_display_image(self, hit, *, search_id: str = "", engine_id: str = "") -> bytes | None:
+        """展示取图：独立走大图链（原图直链 → 页面 og:image → 缩略图兜底并记日志）。"""
+        if getattr(hit, "preview_bytes", None):
+            return hit.preview_bytes
+        direct = getattr(hit, "image_url", None) or (hit.url if is_direct_image_url(hit.url) else None)
+        if direct:
+            data = await self.fetch_image(direct)
+            if data:
+                return data
+        if hit.url and hit.url.startswith(("http://", "https://")) and not is_direct_image_url(hit.url):
+            data = await self.fetch_og_image(hit.url)
+            if data:
+                return data
+        thumb = getattr(hit, "thumbnail", None)
+        if thumb:
+            data = await self.fetch_image(thumb)
+            if data:
+                logger.info(
+                    "搜图 %s stage=display_image engine=%s source=thumbnail_fallback",
+                    search_id, engine_id,
+                )
+                return data
+        return None
+
+    async def fetch_hit_image(self, hit, *, prefer_original: bool) -> bytes | None:
+        if prefer_original:
+            return await self.fetch_verify_image(hit)
+        return await self.fetch_display_image(hit)
 
 
 @dataclass(frozen=True)
@@ -424,7 +470,8 @@ class CandidateVerifier:
             if name not in self._query_full:
                 if not self._query_bytes:
                     raise RuntimeError("missing_query_bytes")
-                vecs = await backend.embed_batch([self._query_bytes])
+                scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
+                vecs = await backend.embed_batch([scaled])
                 self._query_full[name] = vecs[0]
             return self._query_full[name]
 
@@ -435,7 +482,8 @@ class CandidateVerifier:
             if name not in self._query_multi:
                 if not self._query_bytes:
                     raise RuntimeError("missing_query_bytes")
-                views = await asyncio.to_thread(_three_views, self._query_bytes)
+                scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
+                views = await asyncio.to_thread(_three_views, scaled)
                 self._query_multi[name] = await backend.embed_batch(views)
             return self._query_multi[name]
 
@@ -502,9 +550,12 @@ class CandidateVerifier:
 
         started = monotonic()
         downloaded = await asyncio.gather(
-            *(self.fetcher.fetch_hit_image(hit, prefer_original=True) for hit in head),
+            *(self.fetcher.fetch_verify_image(hit) for hit in head),
         )
-        valid_pairs = [(idx, data) for idx, data in enumerate(downloaded) if data]
+        valid_pairs: list[tuple[int, bytes]] = []
+        for idx, data in enumerate(downloaded):
+            if data:
+                valid_pairs.append((idx, await asyncio.to_thread(_downscale_for_verify, data, 512)))
 
         backend_name = "none"
         scored: dict[int, tuple[float, str, str]] = {}
@@ -588,7 +639,6 @@ class CandidateVerifier:
                     verify_backend=used_backend,
                     verify_tier=tier,
                     confirmed=confirmed,
-                    preview_bytes=data,
                     match_level=match_level,
                     match_basis=match_basis,
                 )

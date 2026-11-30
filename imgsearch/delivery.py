@@ -194,14 +194,16 @@ async def _resolve_images(
         fetcher = ImageFetcher(fetch_fn=fetch_image)
 
     pending: dict[asyncio.Task[bytes | None], int] = {}
-    for idx, top in enumerate(tops):
+    for idx, (result, top) in enumerate(zip(results, tops)):
         if top is None:
             continue
         if top.preview_bytes:
             images[idx] = top.preview_bytes
             continue
         if fetcher is not None:
-            pending[asyncio.create_task(fetcher.fetch_hit_image(top, prefer_original=False))] = idx
+            pending[asyncio.create_task(
+                fetcher.fetch_display_image(top, search_id=search_id, engine_id=result.engine.id)
+            )] = idx
 
     if pending:
         try:
