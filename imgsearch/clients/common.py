@@ -72,7 +72,12 @@ def web_url(value: object, base: str = "") -> str:
 
 _IMAGE_FILE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif")
 # 只提供图片文件的 CDN host，发现新的漏网 host 时往里加。
-_IMAGE_FILE_HOSTS = frozenset({"i.pximg.net", "images-ng.pixai.art"})
+_IMAGE_FILE_HOSTS = frozenset({
+    "i.pximg.net",
+    "images-ng.pixai.art",
+    "images.steamusercontent.com",
+    "steamuserimages-a.akamaihd.net",
+})
 
 
 def is_image_file_url(value: object) -> bool:
