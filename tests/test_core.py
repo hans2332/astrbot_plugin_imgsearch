@@ -536,13 +536,40 @@ def test_forward_fallback_and_text_platform(plugin, adapters, fake_engines):
         await plugin.on_image_search_message(onebot)
         onebot.bot.call_action.assert_awaited_once()
         fallback = [call.kwargs["message"][0]["data"]["text"] for call in onebot.bot.send_group_msg.await_args_list]
-        assert fallback == ["正在搜图…", *node_texts(onebot)]
+        assert fallback == ["正在搜图…", "\n\n".join(node_texts(onebot))]
 
         text = adapters("搜图 alpha", image, onebot=False)
         await plugin.on_image_search_message(text)
         assert text.sent == fallback
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_non_qq_text_fallback_merges_multiple_engines_into_one_message(adapters, runtime):
+    engines_module = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.engines")
+    delivery = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.delivery")
+
+    hit = engines_module.SearchHit
+    results = [
+        engines_module.EngineResult(
+            SimpleNamespace(id="a", name="引擎甲"),
+            (hit("图甲", "https://a.invalid", 0.95, verified_source=True),),
+        ),
+        engines_module.EngineResult(SimpleNamespace(id="b", name="引擎乙"), error="搜索超时"),
+        engines_module.EngineResult(SimpleNamespace(id="c", name="引擎丙"), unfinished=True),
+    ]
+
+    async def scenario():
+        text_event = adapters("搜图", onebot=False)
+        await delivery.send_results(text_event, results)
+        assert len(text_event.sent) == 1
+        assert text_event.sent[0] == "\n\n".join(delivery.result_lines(results))
+        assert "来源：图甲" in text_event.sent[0]
+        assert "引擎甲" in text_event.sent[0]
+        assert "引擎乙\n失败：搜索超时" in text_event.sent[0]
+        assert "引擎丙\n本轮未完成（达到搜索截止时间）" in text_event.sent[0]
+
+    asyncio.run(scenario())
 
 
 def test_keyword_flow_falls_back_to_context_image(plugin, adapters, fake_engines):
