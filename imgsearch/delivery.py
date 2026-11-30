@@ -11,6 +11,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.api.message_components import Image, Node, Nodes, Plain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
+from .clients.common import is_image_file_url
 from .diagnostics import log_stage
 from .engines import EngineResult, SearchHit, is_confirmed
 from .verify import ImageFetcher
@@ -55,29 +56,50 @@ def _has_unverifiable(results: list[EngineResult]) -> bool:
     return any(hit.verify_status == "unverifiable" for result in results for hit in result.hits)
 
 
+def _safe_text(text: str, fallback: str = "") -> str:
+    return fallback if is_image_file_url(text) else text
+
+
+def _source_label(engine_name: str, url: str) -> str:
+    if not url:
+        return ""
+    if is_image_file_url(url):
+        host = urlsplit(url).hostname or ""
+        return f"来源站：{host}" if host else f"来源站：{engine_name}"
+    return url
+
+
+def _summary_source_line(engine_name: str, url: str) -> str:
+    if url and not is_image_file_url(url):
+        return f"来源：{url}"
+    host = (urlsplit(url).hostname or "") if url else ""
+    return f"来源站：{host or engine_name}"
+
+
 def _summary(results: list[EngineResult]) -> str:
     if confirmed := _best_confirmed(results):
         result, hit = confirmed
         host = urlsplit(hit.url).hostname or ""
         where = f"{result.engine.name}（{host}）" if host else result.engine.name
         lines = [f"已确认来源：{where}"]
-        work = hit.work or hit.title
+        work = _safe_text(hit.work) or _safe_text(hit.title)
         if work:
             lines.append(f"作品：{work}")
         if hit.author:
             lines.append(f"作者/画师：{hit.author}")
         if hit.character:
             lines.append(f"角色：{hit.character}")
-        lines.append(f"来源：{hit.url}")
+        lines.append(_summary_source_line(result.engine.name, hit.url))
         return "\n".join(lines)
 
     if gray := _best_gray(results):
         result, hit = gray
         score = f"（核验分 {hit.verify_score:.1%}）" if hit.verify_score is not None else ""
+        title_text = _safe_text(hit.title, result.engine.name)
         lines = [
             "找到高度疑似结果，可能为裁剪或改图版本",
-            f"候选：{result.engine.name} · {hit.title}{score}",
-            f"来源：{hit.url}",
+            f"候选：{result.engine.name} · {title_text}{score}",
+            _summary_source_line(result.engine.name, hit.url),
         ]
         if _has_unverifiable(results):
             lines.append("部分候选未能完成图像核验。")
@@ -155,13 +177,19 @@ def _engine_block_parts(
     if not result.hits:
         return f"{name}\n无匹配", "", None
     top, *rest = _top_hits(result)
-    head_lines = [name, top.title, top.url, f"相似度：{_score_text(top)}", _match_label(top)]
+    head_lines = [name, _safe_text(top.title, name)]
+    if link_line := _source_label(name, top.url):
+        head_lines.append(link_line)
+    head_lines.extend([f"相似度：{_score_text(top)}", _match_label(top)])
     if image_failed:
         head_lines.append("图片获取失败")
     tail_lines = []
     for hit in rest:
         score = f"（{_score_text(hit)}）" if (hit.verify_score is not None or hit.similarity is not None) else ""
-        tail_lines.append(f"{hit.url}{score}\n{_match_label(hit)}")
+        if link_line := _source_label(name, hit.url):
+            tail_lines.append(f"{link_line}{score}\n{_match_label(hit)}")
+        else:
+            tail_lines.append(f"{_safe_text(hit.title, name)}{score}\n{_match_label(hit)}")
     return "\n".join(head_lines), "\n".join(tail_lines), top
 
 

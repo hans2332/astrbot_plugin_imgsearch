@@ -297,3 +297,60 @@ def test_saucenao_danbooru_pximg_source_restores_pixiv_and_hides_bare_url_title(
     assert hit.title == "Index #9: Danbooru"
     assert hit.work == ""
     assert hit.verified_source is False
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://cdn.donmai.us/original/ab/cd/sample.jpg?download=1", True),
+    ("https://example.com/img.PNG?size=large", True),
+    ("https://example.com/anim.avif#v1", True),
+    ("https://i.pximg.net/img-original/img/2021/09/27/18/24/30/93058774_p0", True),
+    ("https://www.pixiv.net/artworks/93058774", False),
+    ("https://danbooru.donmai.us/posts/4800001?q=image.jpg", False),
+])
+def test_is_image_file_url_predicate(runtime, url, expected):
+    common_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.clients.common")
+    assert common_mod.is_image_file_url(url) is expected
+
+
+def test_saucenao_skips_file_urls_and_sets_empty_when_only_file_urls_exist(runtime, monkeypatch):
+    instance, _ = runtime
+    engine = instance.engines.get("saucenao")
+    module = importlib.import_module(MODULE)
+
+    def handler(_request):
+        return httpx.Response(200, json={
+            "header": {"status": 0, "minimum_similarity": 50},
+            "results": [
+                {
+                    "header": {"similarity": "92.00", "index_name": "Index #9: Danbooru"},
+                    "data": {
+                        "title": "页面兜底图",
+                        "ext_urls": [
+                            "https://cdn.donmai.us/original/12/34/file.png?v=1",
+                            "https://danbooru.donmai.us/posts/999999",
+                        ],
+                    },
+                },
+                {
+                    "header": {"similarity": "88.00", "index_name": "Index #9: Danbooru"},
+                    "data": {
+                        "title": "纯文件链图",
+                        "ext_urls": ["https://cdn.example/only_file.jpg"],
+                        "source": "https://cdn.example/source_file.webp?x=1",
+                    },
+                },
+            ],
+        })
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
+        transport=httpx.MockTransport(handler), **options
+    ))
+
+    result, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+        proxy=None, timeout=1, credentials={"saucenao": {"api_key": "fixture"}},
+    ))
+    assert result.error is None
+    assert result.hits[0].url == "https://danbooru.donmai.us/posts/999999"
+    assert result.hits[1].url == ""

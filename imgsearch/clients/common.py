@@ -70,6 +70,19 @@ def web_url(value: object, base: str = "") -> str:
     return ""
 
 
+_IMAGE_FILE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif")
+
+
+def is_image_file_url(value: object) -> bool:
+    url = web_url(value)
+    if not url:
+        return False
+    parts = urlsplit(url)
+    if parts.hostname == "i.pximg.net":
+        return True
+    return parts.path.casefold().endswith(_IMAGE_FILE_SUFFIXES)
+
+
 def image_part(image: SearchImage) -> tuple[str, bytes, str]:
     return image.filename, image.content, image.media_type
 

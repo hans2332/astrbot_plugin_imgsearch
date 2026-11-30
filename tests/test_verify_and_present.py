@@ -459,3 +459,71 @@ def test_verify_downscales_to_512_and_display_uses_full_size_chain_with_fallback
         asyncio.run(asyncio.wait_for(scenario(), timeout=3))
     assert "stage=display_image engine=fb source=thumbnail_fallback" in caplog.text
     assert "stage=display_image engine=og source=thumbnail_fallback" not in caplog.text
+
+
+def test_delivery_never_outputs_file_urls_and_handles_empty_url_cleanly(runtime):
+    engines = importlib.import_module(ENGINES_MOD)
+    delivery = importlib.import_module(DELIVERY_MOD)
+    from aiocqhttp import Event
+    from astrbot.api.event import AstrMessageEvent
+    from astrbot.api.platform import AstrBotMessage, MessageMember, MessageType, PlatformMetadata
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+
+    file_url = "https://cdn.donmai.us/original/12/34/secret_file.jpg?v=2"
+    results = [
+        engines.EngineResult(
+            SimpleNamespace(id="sn", name="SauceNAO"),
+            (
+                engines.SearchHit(
+                    "命中作品",
+                    file_url,
+                    0.96,
+                    verified_source=True,
+                    confirmed=True,
+                    verify_score=0.95,
+                    verify_status="confirmed",
+                ),
+                engines.SearchHit("空链次条", "", 0.80, verify_score=0.70, verify_status="no"),
+            ),
+        )
+    ]
+
+    class TextEvent(AstrMessageEvent):
+        def __init__(self, msg):
+            super().__init__("", msg, PlatformMetadata("test", "", "t"), "100")
+            self.sent = []
+
+        async def send(self, message):
+            self.sent.append(message.get_plain_text())
+
+    async def scenario():
+        msg = AstrBotMessage()
+        msg.type = MessageType.GROUP_MESSAGE
+        msg.group_id = "200"
+        msg.sender = MessageMember("100", "u")
+        msg.message = []
+        msg.self_id = "999"
+        msg.raw_message = Event.from_payload(
+            {"post_type": "message", "message_type": "group", "self_id": 999, "user_id": 100, "group_id": 200}
+        )
+        bot = SimpleNamespace(call_action=AsyncMock(), send_group_msg=AsyncMock(), send_private_msg=AsyncMock())
+        qq_event = AiocqhttpMessageEvent("搜图", msg, PlatformMetadata("aiocqhttp", "", "t"), "200", bot)
+        await delivery.send_results(qq_event, results)
+        nodes = bot.call_action.await_args.kwargs["messages"]
+        qq_summary = nodes[0]["data"]["content"][0]["data"]["text"]
+        qq_block = nodes[1]["data"]["content"][0]["data"]["text"]
+
+        assert file_url not in qq_summary
+        assert file_url not in qq_block
+        assert "来源站：cdn.donmai.us" in qq_summary
+        assert "来源站：cdn.donmai.us" in qq_block
+        assert "\n\n" not in qq_block  # 无空链接行
+
+        text_event = TextEvent(msg)
+        await delivery.send_results(text_event, results)
+        assert len(text_event.sent) == 1
+        assert file_url not in text_event.sent[0]
+        assert "来源站：cdn.donmai.us" in text_event.sent[0]
+        assert "空链次条（核验分 70.0%）" in text_event.sent[0]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
