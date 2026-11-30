@@ -38,6 +38,10 @@ from .imgsearch.webui.server import WebUI
 
 TOOL_NAME = "multi_engine_image_search"
 HANDLED = "astrbot_plugin_imgsearch.handled"
+SOURCE_INTENT_KEYWORDS = (
+    "出自哪里", "出自哪儿", "出自哪", "出处", "来源", "原图",
+    "画师", "谁画的", "作者是谁", "哪个作品", "哪部作品", "哪部番", "什么番",
+)
 
 
 class ImageSearchFilter(filter.CustomFilter):
@@ -64,6 +68,7 @@ class ImgSearchPlugin(Star):
         self.engines.register(SerpApi)
         self.sessions = PendingSessions()
         self.image_context = ImageContext()
+        self._direct_searched: dict[tuple[str, str, int], float] = {}
         self.webui = WebUI(self.config, self.engines)
 
     async def initialize(self):
@@ -72,6 +77,7 @@ class ImgSearchPlugin(Star):
     async def terminate(self):
         self.sessions.clear()
         self.image_context.clear()
+        self._direct_searched.clear()
         await self.webui.stop()
 
     def _number(self, key: str, default: float, minimum: float, maximum: float = math.inf) -> float:
@@ -149,6 +155,42 @@ class ImgSearchPlugin(Star):
                 max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
             )
 
+    @staticmethod
+    def _matches_source_intent(text: str) -> bool:
+        return bool(text) and any(keyword in text for keyword in SOURCE_INTENT_KEYWORDS)
+
+    def _prune_direct_searched(self, now: float, window: float) -> None:
+        if window <= 0:
+            self._direct_searched.clear()
+            return
+        expired = [key for key, ts in self._direct_searched.items() if now - ts > window]
+        for key in expired:
+            del self._direct_searched[key]
+
+    def _mark_direct_searched(self, session_key: SessionKey, fingerprint: int) -> None:
+        window = self._number("direct_trigger_dedup_seconds", 60, 0)
+        if window <= 0:
+            return
+        now = monotonic()
+        self._prune_direct_searched(now, window)
+        self._direct_searched[(session_key[0], session_key[1], fingerprint)] = now
+
+    def _was_direct_searched(self, session_key: SessionKey, fingerprint: int) -> bool:
+        window = self._number("direct_trigger_dedup_seconds", 60, 0)
+        if window <= 0:
+            return False
+        now = monotonic()
+        self._prune_direct_searched(now, window)
+        return (session_key[0], session_key[1], fingerprint) in self._direct_searched
+
+    def _select_search_engines(self, message_str: str) -> tuple[list[Engine], bool]:
+        enabled = {engine.id: engine for engine in self._enabled()}
+        named = self.engines.mentioned(message_str, self._aliases())
+        defaults = self.config.get("default_engines", ["saucenao", "tracemoe", "iqdb"])
+        requested = [engine.id for engine in named] if named else defaults
+        engines = [enabled[engine_id] for engine_id in dict.fromkeys(requested) if engine_id in enabled]
+        return engines, bool(named)
+
     def accepts(self, event: AstrMessageEvent) -> bool:
         if not event.get_sender_id() or event.get_sender_id() == event.get_self_id():
             return False
@@ -156,8 +198,12 @@ class ImgSearchPlugin(Star):
         names = self.engines.names(self._aliases())
         if self._selection(text, names) is not None:
             return True
-        return text in names and (
+        if text in names and (
             self._key(event) in self.sessions or find_attachment(event) is not None
+        ):
+            return True
+        return self._matches_source_intent(text) and (
+            find_attachment(event) is not None or self._context_latest(event) is not None
         )
 
     @staticmethod
@@ -171,6 +217,7 @@ class ImgSearchPlugin(Star):
         engines: list[Engine],
         reference: asyncio.Task[int] | None = None,
         search_id: str = "",
+        record_direct_dedup: bool = False,
     ) -> None:
         search_id = search_id or uuid4().hex[:12]
         started = monotonic()
@@ -203,6 +250,8 @@ class ImgSearchPlugin(Star):
                 image = await verified_image(
                     attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1), search_id
                 )
+                if record_direct_dedup:
+                    self._mark_direct_searched(self._key(event), fingerprint)
         except ImageError as exc:
             await self._say(event, str(exc))
             log_stage(search_id, "total", started, "image_error")
@@ -253,11 +302,33 @@ class ImgSearchPlugin(Star):
     async def on_image_search_message(self, event: AstrMessageEvent) -> None:
         if event.get_extra(HANDLED) or not self.accepts(event):
             return
-        event.set_extra(HANDLED, True)
-        event.stop_event()
         text = normalize(event.get_message_str())
         names = self.engines.names(self._aliases())
         selection = self._selection(text, names)
+        is_keyword_flow = selection is not None or (
+            text in names and (self._key(event) in self.sessions or find_attachment(event) is not None)
+        )
+        if not is_keyword_flow and self._matches_source_intent(text):
+            direct = find_attachment(event)
+            attachment = await self._resolve_attachment(event) if direct is not None else self._context_latest(event)
+            if attachment is None:
+                return
+            event.set_extra(HANDLED, True)
+            event.stop_event()
+            search_id = uuid4().hex[:12]
+            logger.info(
+                "搜图 %s stage=direct_trigger source=%s",
+                search_id, "attachment" if direct is not None else "context",
+            )
+            engines, named = self._select_search_engines(event.get_message_str())
+            if not engines:
+                await self._say(event, "指定的搜图引擎均未启用。" if named else "没有可用的默认搜图引擎。")
+            else:
+                await self._search(event, attachment, engines, search_id=search_id, record_direct_dedup=True)
+            return
+
+        event.set_extra(HANDLED, True)
+        event.stop_event()
         selection = text if selection is None else selection
         key = self._key(event)
         direct = find_attachment(event)
@@ -336,12 +407,17 @@ class ImgSearchPlugin(Star):
             yield "这条消息已由搜图插件处理。"
             return
 
+        if self._number("direct_trigger_dedup_seconds", 60, 0) > 0:
+            try:
+                fingerprint = await reference_hash(attachment)
+            except ImageError:
+                fingerprint = None
+            if fingerprint is not None and self._was_direct_searched(self._key(event), fingerprint):
+                yield "该图已由插件直接发送搜索结果，无需重复搜索。"
+                return
+
         event.set_extra(HANDLED, True)
-        enabled = {engine.id: engine for engine in self._enabled()}
-        named = self.engines.mentioned(event.get_message_str(), self._aliases())
-        defaults = self.config.get("default_engines", ["saucenao", "tracemoe", "iqdb"])
-        requested = [engine.id for engine in named] if named else defaults
-        engines = [enabled[engine_id] for engine_id in dict.fromkeys(requested) if engine_id in enabled]
+        engines, named = self._select_search_engines(event.get_message_str())
         if not engines:
             await self._say(event, "指定的搜图引擎均未启用。" if named else "没有可用的默认搜图引擎。")
         else:

@@ -71,6 +71,11 @@
     "type": "int",
     "default": 200
   },
+  "direct_trigger_dedup_seconds": {
+    "description": "插件确定性触发搜图后的去重窗口（秒，窗口内模型重复调用同一张图直接返回已发送提示）",
+    "type": "int",
+    "default": 60
+  },
   "tracemoe_cut_borders": {
     "description": "TraceMoe 搜索前裁去截图黑边（cutBorders）",
     "type": "bool",

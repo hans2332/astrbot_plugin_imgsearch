@@ -866,3 +866,124 @@ def test_file_image_download_or_decode_failure_degrades_to_no_image(
         assert not calls
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_direct_trigger_split_turn_and_dedup_window(
+    plugin, adapters, runtime, fake_engines, caplog
+):
+    from astrbot.api.message_components import Image
+
+    _, tool = runtime
+    _, calls = fake_engines
+    data = sample()
+
+    async def scenario():
+        posted = adapters("", Image.fromBytes(data))
+        await plugin.observe_image_context(posted)
+
+        ask = adapters("这张图出自哪里")
+        assert plugin.accepts(ask)
+        await plugin.on_image_search_message(ask)
+        assert ask.is_stopped()
+        assert node_texts(ask)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert calls == [("alpha", data), ("beta", data)]
+
+        # 去重窗口内模型又对同一张图调工具时应直接短路，不重复搜图
+        dup = adapters("帮我再查一下出处")
+        assert [result async for result in tool.handler(dup)] == [
+            "该图已由插件直接发送搜索结果，无需重复搜索。"
+        ]
+        assert len(calls) == 2
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    assert "stage=direct_trigger source=context" in caplog.text
+
+
+def test_direct_trigger_same_message_with_image(
+    plugin, adapters, fake_engines, caplog
+):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    data = sample()
+
+    async def scenario():
+        msg = adapters("这图谁画的", Image.fromBytes(data))
+        assert plugin.accepts(msg)
+        await plugin.on_image_search_message(msg)
+        assert msg.is_stopped()
+        assert node_texts(msg)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert calls == [("alpha", data), ("beta", data)]
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    assert "stage=direct_trigger source=attachment" in caplog.text
+
+
+def test_direct_trigger_ignores_non_intent_and_no_image(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+
+    async def scenario():
+        # 有图但无出处意图：不触发
+        chat_with_img = adapters("这张图好好看", Image.fromBytes(sample()))
+        await plugin.observe_image_context(chat_with_img)
+        assert not plugin.accepts(chat_with_img)
+        assert not plugin.accepts(adapters("今天天气真好"))
+
+        # 有意图但既无图也无上下文（新发送者）：不触发
+        no_img_intent = adapters("这张图出自哪里", sender="202")
+        assert not plugin.accepts(no_img_intent)
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_direct_trigger_isolates_by_sender(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+
+    async def scenario():
+        other_posted = adapters("", Image.fromBytes(sample()), sender="101")
+        await plugin.observe_image_context(other_posted)
+        # 另一名群成员发问出处，不得串用 101 的图片
+        me_ask = adapters("这张图出自哪里", sender="100")
+        assert not plugin.accepts(me_ask)
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_direct_trigger_works_with_file_image_in_context(
+    plugin, adapters, fake_engines, monkeypatch
+):
+    from astrbot.api.message_components import File
+
+    _, calls = fake_engines
+    images_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.images")
+    orig_client = httpx.AsyncClient
+    data = sample()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=data, headers={"Content-Type": "image/png"})
+    )
+    monkeypatch.setattr(
+        images_mod.httpx, "AsyncClient",
+        lambda **kwargs: orig_client(transport=transport, **kwargs),
+    )
+
+    async def scenario():
+        file_msg = adapters("", File(name="art.webp", url="https://qq-file.invalid/art.webp"))
+        await plugin.observe_image_context(file_msg)
+        ask = adapters("求原图画师")
+        assert plugin.accepts(ask)
+        await plugin.on_image_search_message(ask)
+        assert ask.is_stopped()
+        assert node_texts(ask)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert calls == [("alpha", data), ("beta", data)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
