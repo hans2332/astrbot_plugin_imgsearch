@@ -12,6 +12,7 @@ SessionKey = tuple[str, str]
 class PendingImage:
     attachment: Attachment
     reference: asyncio.Task[int]
+    search_id: str = ""
 
 
 class PendingSessions:

@@ -169,8 +169,11 @@ async def search_engines(
     engine_options: Mapping[str, Mapping[str, object]] | None = None,
     image_host: bool = False,
     image_host_key: str = "",
+    search_id: str = "",
 ) -> list[EngineResult]:
-    search_id = uuid4().hex[:12]
+    search_id = search_id or uuid4().hex[:12]
+    started = monotonic()
+    upload_status = "skipped"
     effective = image
     key = image_host_key.strip()
     if (
@@ -183,11 +186,20 @@ async def search_engines(
             async with asyncio.timeout(timeout):
                 async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
                     hosted_url = await upload_imgbb(image.content, client, key)
+        except asyncio.CancelledError:
+            logger.info("搜图 %s stage=imgbb elapsed_ms=%.0f outcome=cancelled", search_id, (monotonic() - started) * 1000)
+            raise
         except Exception:
             hosted_url = ""
+        upload_status = "ok" if hosted_url else "failed"
         if hosted_url:
             effective = replace(image, image_url=hosted_url)
 
+    logger.info(
+        "搜图 %s stage=imgbb elapsed_ms=%.0f outcome=%s host=%s",
+        search_id, (monotonic() - started) * 1000, upload_status,
+        "i.ibb.co" if _is_imgbb_url(effective.image_url) else "-",
+    )
     secrets = [value for config in credentials.values() for value in config.values() if isinstance(value, str)]
     secrets.extend([key, image.image_url or "", effective.image_url or ""])
     if proxy:
