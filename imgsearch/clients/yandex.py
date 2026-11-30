@@ -14,8 +14,17 @@ from .web_results import (
 )
 
 ORIGIN = "https://yandex.com"
+FALLBACK_ORIGIN = "https://yandex.ru"
 HOSTS = frozenset({"yandex.com", "www.yandex.com", "yandex.ru", "www.yandex.ru"})
 REFERER = f"{ORIGIN}/images/"
+
+
+class _UnderConstruction(Exception):
+    pass
+
+
+def _is_under_construction(response: httpx.Response) -> bool:
+    return "under construction" in response.text.casefold()
 
 
 class YandexImages:
@@ -26,14 +35,41 @@ class YandexImages:
         self, image: SearchImage, client: httpx.AsyncClient, credentials: Mapping[str, str],
         options: Mapping[str, object] | None = None
     ) -> list[SearchHit]:
+        try:
+            return await self._search_origin(ORIGIN, image, client)
+        except _UnderConstruction:
+            try:
+                return await self._search_origin(FALLBACK_ORIGIN, image, client)
+            except _UnderConstruction:
+                raise EngineError(
+                    EngineFailure.UNAVAILABLE,
+                    detail="upstream_construction",
+                    branch="upload_construction",
+                ) from None
+            except EngineError as exc:
+                detail = f"upstream_construction; {exc.detail}" if exc.detail else "upstream_construction"
+                raise EngineError(
+                    exc.reason, detail=detail, branch=exc.branch or "upload_construction",
+                ) from exc
+            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                raise EngineError(
+                    EngineFailure.UNAVAILABLE,
+                    detail="upstream_construction",
+                    branch="upload_construction",
+                ) from exc
+
+    async def _search_origin(
+        self, origin: str, image: SearchImage, client: httpx.AsyncClient
+    ) -> list[SearchHit]:
+        referer = f"{origin}/images/"
         response = await client.post(
-            f"{ORIGIN}/images/search",
+            f"{origin}/images/search",
             params={
                 "rpt": "imageview", "format": "json",
                 "request": json.dumps({"blocks": [{"block": "b-page_type_search-by-image__link"}]}),
             },
             files={"upfile": image_part(image)},
-            headers={"Referer": REFERER}, follow_redirects=False,
+            headers={"Referer": referer}, follow_redirects=False,
         )
         response = await follow_result(client, response, HOSTS)
         try:
@@ -42,12 +78,14 @@ class YandexImages:
             if exc.response.status_code not in {404, 405} or response.request.method != "POST":
                 raise
             response = await client.post(
-                f"{ORIGIN}/images-apphost/image-download", params={"cbir_page": "search"},
-                files={"upfile": image_part(image)}, headers={"Referer": REFERER},
+                f"{origin}/images-apphost/image-download", params={"cbir_page": "search"},
+                files={"upfile": image_part(image)}, headers={"Referer": referer},
                 follow_redirects=False,
             )
             response = await follow_result(client, response, HOSTS)
             page = check_web_response(response)
+        if _is_under_construction(response):
+            raise _UnderConstruction()
         if page is None:
             payload = json_object(response)
             check_json_status(payload)
@@ -59,7 +97,7 @@ class YandexImages:
             url = engine_url(link, response.url, HOSTS)
             if url.path != "/images/search":
                 raise EngineError(EngineFailure.RESPONSE, branch="upload_json_path")
-            response = await get_result(client, url, HOSTS, referer=REFERER)
+            response = await get_result(client, url, HOSTS, referer=referer)
             page = check_web_response(response)
         if page is None or response.url.path != "/images/search":
             raise EngineError(EngineFailure.RESPONSE, branch="search_page_path")
@@ -73,7 +111,7 @@ class YandexImages:
             url = engine_url(sites.get("href"), response.url, HOSTS)
             if url.path != "/images/search":
                 raise EngineError(EngineFailure.RESPONSE, branch="sites_tab_path")
-            response = await get_result(client, url, HOSTS, referer=REFERER)
+            response = await get_result(client, url, HOSTS, referer=referer)
             page = check_web_response(response)
             if page is None or response.url.path != "/images/search":
                 raise EngineError(EngineFailure.RESPONSE, branch="sites_tab_page")
