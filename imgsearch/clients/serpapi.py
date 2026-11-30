@@ -1,6 +1,7 @@
 """通过 SerpApi 的 Google Reverse Image API 搜索图片地址。"""
 
 from collections.abc import Mapping
+from dataclasses import replace
 
 import httpx
 
@@ -28,9 +29,13 @@ class SerpApi:
         image_url = web_url(image.image_url)
         if not image_url:
             raise EngineError(EngineFailure.IMAGE_URL)
+        lens = bool(options and options.get("lens"))
+        params = {"engine": "google_reverse_image", "image_url": image_url, "api_key": key}
+        if lens:
+            params = {"engine": "google_lens", "url": image_url, "api_key": key, "type": "all", "hl": "zh-cn"}
         response = await client.get(
             ENDPOINT,
-            params={"engine": "google_reverse_image", "image_url": image_url, "api_key": key},
+            params=params,
             follow_redirects=False,
         )
         if response.headers.get("cf-mitigated", "").casefold() == "challenge":
@@ -58,7 +63,7 @@ class SerpApi:
             _raise_api_error(message)
         if not response.is_success or status not in (None, "Success"):
             raise EngineError(EngineFailure.RESPONSE)
-        return _candidates(data)
+        return _candidates(data, lens=lens)
 
 
 def _raise_api_error(message: str) -> None:
@@ -72,7 +77,7 @@ def _raise_api_error(message: str) -> None:
     raise EngineError(EngineFailure.RESPONSE)
 
 
-def _candidates(data: dict) -> list[SearchHit]:
+def _candidates(data: dict, *, lens: bool = False) -> list[SearchHit]:
     hits = {}
     # 接口会返回视觉匹配或传统反搜结果，保留各列表内的排序。
     groups = [array(data[key]) for key in ("visual_matches", "image_results") if key in data]
@@ -86,6 +91,8 @@ def _candidates(data: dict) -> list[SearchHit]:
             if isinstance(row, dict):
                 hit = candidate(row.get("title") or row.get("source"), row.get("link"), row.get("thumbnail"))
                 if hit:
+                    if lens and row.get("exact_matches") is True:
+                        hit = replace(hit, match_basis="Lens 提示有精确匹配可查")
                     hits.setdefault(hit.url, hit)
     if not hits and any(groups):
         raise EngineError(EngineFailure.RESPONSE)

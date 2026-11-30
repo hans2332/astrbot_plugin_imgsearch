@@ -26,6 +26,16 @@
     "type": "int",
     "default": 120
   },
+  "serpapi_lens_trial": {
+    "description": "试用 SerpApi Google Lens（复用现有图片链接）",
+    "type": "bool",
+    "default": false
+  },
+  "search_soft_deadline_seconds": {
+    "description": "QQ 搜图软截止（秒，0 等待全部引擎；无候选时最多再等 5 秒）",
+    "type": "int",
+    "default": 20
+  },
   "engine_timeout_seconds": {
     "description": "单引擎超时（秒）",
     "type": "int",

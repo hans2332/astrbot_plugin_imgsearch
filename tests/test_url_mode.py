@@ -316,3 +316,68 @@ def test_iqdb_searches_by_url(runtime, monkeypatch):
     result = run_engine(runtime, monkeypatch, "iqdb", handler, {"iqdb": {}})
     assert result.error is None
     assert result.hits[0].url == "https://danbooru.donmai.us/posts/123"
+
+def test_deadline_delivers_candidates_and_reaps_late_engine(runtime):
+    module = importlib.import_module(MODULE)
+
+    async def scenario():
+        fast = StubEngine("fast", url_capable=False)
+        slow = StubEngine("slow", url_capable=False)
+        cancelled = asyncio.Event()
+
+        async def slow_search(*args):
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        slow.search = slow_search
+        results = await module.search_engines(
+            [slow, fast], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+            proxy=None, timeout=5, credentials={}, deadline=module.monotonic() + 0.2,
+        )
+        assert results[0].unfinished and results[1].hits and cancelled.is_set()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+def test_grace_returns_as_soon_as_candidate_arrives(runtime):
+    module = importlib.import_module(MODULE)
+
+    async def scenario():
+        fast = StubEngine("fast", url_capable=False)
+        slow = StubEngine("slow", url_capable=False, slow=True)
+
+        async def grace_search(*args):
+            await asyncio.sleep(0.2)
+            return [module.SearchHit("候选", "https://result.example")]
+
+        fast.search = grace_search
+        results = await module.search_engines(
+            [fast, slow], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+            proxy=None, timeout=10, credentials={}, deadline=module.monotonic() + 0.05,
+        )
+        assert results[0].hits and results[1].unfinished
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+def test_lens_uses_public_url_without_claiming_verified_source(runtime, monkeypatch):
+    def handler(request):
+        assert dict(request.url.params) == {
+            "engine": "google_lens", "url": SOURCE_URL, "api_key": "fixture",
+            "type": "all", "hl": "zh-cn",
+        }
+        return httpx.Response(200, json={
+            "search_metadata": {"status": "Success"},
+            "visual_matches": [
+                {"title": "候选", "link": "https://result.example", "exact_matches": True},
+            ],
+        })
+
+    result = run_engine(
+        runtime, monkeypatch, "serpapi", handler,
+        {"serpapi": {"api_key": "fixture"}}, {"serpapi": {"lens": True}},
+    )
+    hit, = result.hits
+    assert hit.match_basis and hit.match_level == "unverified" and not hit.verified_source

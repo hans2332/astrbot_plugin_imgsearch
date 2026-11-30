@@ -231,7 +231,7 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
         assert node_texts(a_choice) == [
             "来源：来源 A\nhttps://alpha.invalid/a",
-            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\nhttps://alpha.invalid/b",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：未核验\nhttps://alpha.invalid/b\n匹配：未核验",
         ]
 
         private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
@@ -278,8 +278,8 @@ def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
         assert nodes[0]["data"]["content"][0]["data"]["text"] == "来源：最高\nhttps://top.invalid"
         content = nodes[1]["data"]["content"]
         assert content[0]["data"]["text"] == (
-            "引擎甲\n最高\nhttps://top.invalid\n相似度：99.0%"
-            "\nhttps://mid.invalid\nhttps://low.invalid"
+            "引擎甲\n最高\nhttps://top.invalid\n相似度：99.0%\n匹配：未核验"
+            "\nhttps://mid.invalid\n匹配：未核验\nhttps://low.invalid\n匹配：未核验"
         )
         assert content[1]["type"] == "image"
         assert content[1]["data"]["file"].startswith("base64://")
@@ -514,7 +514,7 @@ def test_concurrency_timeout_and_safe_logging(
         event = adapters("查找出处", Image.fromBytes(sample()))
         assert [result async for result in tool.handler(event)] == [None]
         summary = "来源：来源\nhttps://fast.invalid" if hit else "没搜到"
-        fast_node = "fast\n来源\nhttps://fast.invalid\n相似度：未提供" if hit else "fast\n无匹配"
+        fast_node = "fast\n来源\nhttps://fast.invalid\n相似度：未提供\n匹配：未核验" if hit else "fast\n无匹配"
         assert node_texts(event) == [
             summary, "slow\n失败：搜索超时", fast_node, "error\n失败：搜索失败（RuntimeError）",
         ]

@@ -95,6 +95,8 @@ class SauceNAO:
                 score,
                 web_url(match.get("thumbnail")) or None,
                 verified_source=bool(pixiv_link and score >= 0.90),
+                match_level="similar" if score >= 0.65 else "unverified",
+                match_basis="SauceNAO 相似度",
             ))
         return hits
 

@@ -75,6 +75,8 @@ class TraceMoe:
             hits.append(SearchHit(
                 full_title, link, score, web_url(row.get("image")) or None,
                 verified_source=valid_id and score >= 0.92,
+                match_level="exact" if valid_id and score >= 0.92 else "unverified",
+                match_basis="TraceMoe 分数与 AniList 条目",
             ))
         return hits
 
