@@ -247,3 +247,130 @@ def test_ehentai_unfiltered_empty_ip_ban_and_unknown_page_diagnostics(runtime, m
     assert "markers=none" in caplog.text
     assert "kind=parse" in caplog.text
     assert "branch=result_table" in caplog.text
+
+
+_CONSTRUCTION_HTML = (
+    "<html><head><title>Yandex</title></head>"
+    "<body><h1>The service is under construction</h1></body></html>"
+)
+_YANDEX_RESULT_HTML = (
+    '<html><head><title>Yandex Images</title></head><body>'
+    '<div class="CbirSites-Item">'
+    '<a href="https://www.pixiv.net/artworks/12345" title="Pixiv Work">Pixiv Work</a>'
+    '</div></body></html>'
+)
+
+
+def test_yandex_under_construction_falls_back_to_yandex_ru(runtime, monkeypatch):
+    instance, _ = runtime
+    engine = instance.engines.get("yandex")
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.host, request.url.path, request.headers.get("referer")))
+        if request.url.host == "yandex.com":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                text=_CONSTRUCTION_HTML,
+            )
+        if request.url.host == "yandex.ru" and request.method == "POST":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                json={"blocks": [{"params": {"cbirId": "999/xyz"}}]},
+            )
+        if request.url.host == "yandex.ru" and request.method == "GET":
+            assert request.url.params.get("cbir_id") == "999/xyz"
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html; charset=utf-8"},
+                text=_YANDEX_RESULT_HTML,
+            )
+        raise AssertionError(f"unexpected request: {request.method} {request.url}")
+
+    module = _patch_transport(monkeypatch, handler)
+    res, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+        proxy=None, timeout=5, credentials={},
+    ))
+    assert res.error is None
+    assert len(res.hits) == 1
+    assert res.hits[0].url == "https://www.pixiv.net/artworks/12345"
+    assert seen == [
+        ("POST", "yandex.com", "/images/search", "https://yandex.com/images/"),
+        ("POST", "yandex.ru", "/images/search", "https://yandex.ru/images/"),
+        ("GET", "yandex.ru", "/images/search", "https://yandex.ru/images/"),
+    ]
+
+
+def test_yandex_com_healthy_does_not_fallback_to_ru(runtime, monkeypatch):
+    instance, _ = runtime
+    engine = instance.engines.get("yandex")
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        if request.method == "POST":
+            return httpx.Response(200, json={"blocks": [{"params": {"cbirId": "123/abc"}}]})
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text=_YANDEX_RESULT_HTML,
+        )
+
+    module = _patch_transport(monkeypatch, handler)
+    res, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+        proxy=None, timeout=5, credentials={},
+    ))
+    assert res.error is None and len(res.hits) == 1
+    assert hosts == ["yandex.com", "yandex.com"]
+
+
+def test_yandex_both_origins_fail_marks_upstream_construction(runtime, monkeypatch, caplog):
+    instance, _ = runtime
+    engine = instance.engines.get("yandex")
+
+    # 1) Both .com and .ru return under construction
+    def both_construction(request):
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "application/json"},
+            text=_CONSTRUCTION_HTML,
+        )
+
+    module = _patch_transport(monkeypatch, both_construction)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        res, = asyncio.run(module.search_engines(
+            [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+            proxy=None, timeout=5, credentials={},
+        ))
+    assert res.error == module.EngineFailure.UNAVAILABLE.value
+    assert "upstream_construction" in caplog.text
+    assert "branch=upload_construction" in caplog.text
+
+    # 2) .com under construction, .ru returns SmartCaptcha
+    def ru_captcha(request):
+        if request.url.host == "yandex.com":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "application/json"},
+                text=_CONSTRUCTION_HTML,
+            )
+        return httpx.Response(
+            200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            text="<html><head><title>Are you not a robot?</title></head><body><div class='CheckboxCaptcha'></div></body></html>",
+        )
+
+    _patch_transport(monkeypatch, ru_captcha)
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        res, = asyncio.run(module.search_engines(
+            [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+            proxy=None, timeout=5, credentials={},
+        ))
+    assert res.error == module.EngineFailure.CAPTCHA.value
+    assert "upstream_construction" in caplog.text

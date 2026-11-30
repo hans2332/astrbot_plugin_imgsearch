@@ -150,7 +150,9 @@ def failure_detail(exc: Exception, response: httpx.Response | None, secrets: Ite
         cause = exc.__cause__
         parts.append(f"cause={type(cause).__name__}: {cause}")
     upstream = _upstream_error(response) if response is not None else ""
-    upstream = upstream or getattr(exc, "detail", "")
+    detail = getattr(exc, "detail", "")
+    if isinstance(detail, str) and detail:
+        upstream = f"{detail} {upstream}".strip() if upstream and detail not in upstream else (upstream or detail)
     if isinstance(upstream, str) and upstream:
         parts.append(f"upstream={upstream}")
     return _redact(" ".join(parts), secrets)
