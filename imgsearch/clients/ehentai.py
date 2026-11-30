@@ -32,7 +32,7 @@ class EHentai:
         )
         _page(home)
         if home.url.path != "/home.php":
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="home_path")
 
         landing = await follow_pages(client, await client.get(origin, follow_redirects=False), origin)
         landing_page = _page(landing)
@@ -50,17 +50,20 @@ class EHentai:
             )
             response = await follow_pages(client, response, origin)
         else:
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="landing_form")
         page = _page(response)
         if not response.url.params.get("f_shash") and response.url.path != "/image_lookup.php":
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="result_url")
 
         results = page.select_one(".itg")
         if results is None:
-            if any("no hits found" in p.get_text(" ", strip=True).casefold() for p in page.select("p")):
+            if any(
+                any(marker in p.get_text(" ", strip=True).casefold() for marker in ("no hits found", "no unfiltered results"))
+                for p in page.select("p")
+            ):
                 return []
-            raise EngineError(EngineFailure.RESPONSE)
-        if "no hits found" in results.get_text(" ", strip=True).casefold():
+            raise EngineError(EngineFailure.RESPONSE, branch="result_table")
+        if any(marker in results.get_text(" ", strip=True).casefold() for marker in ("no hits found", "no unfiltered results")):
             return []
         hits = []
         seen = set()
@@ -79,7 +82,7 @@ class EHentai:
                 # 匹配到包含该图片的画廊，仍可能是转载或相似图。
                 hits.append(SearchHit(title, url))
         if not hits:
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="result_rows")
         return hits
 
 
@@ -96,6 +99,8 @@ def _page(response: httpx.Response) -> BeautifulSoup:
     text = page.get_text(" ", strip=True).casefold()
     if page.select_one('form input[type="password"]'):
         raise EngineError(EngineFailure.CREDENTIALS)
+    if "your ip address has been" in text and "banned" in text:
+        raise EngineError(EngineFailure.ACCESS, detail="ip_banned")
     if "please wait a bit longer between each file search" in text:
         raise EngineError(EngineFailure.RATE_LIMIT)
     return page

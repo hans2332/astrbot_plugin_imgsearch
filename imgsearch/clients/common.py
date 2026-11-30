@@ -28,15 +28,15 @@ def json_object(response: httpx.Response) -> dict:
     try:
         data = response.json()
     except ValueError as exc:
-        raise EngineError(EngineFailure.RESPONSE) from exc
+        raise EngineError(EngineFailure.RESPONSE, branch="json_decode") from exc
     if not isinstance(data, dict):
-        raise EngineError(EngineFailure.RESPONSE)
+        raise EngineError(EngineFailure.RESPONSE, branch="json_type")
     return data
 
 
 def array(value: object) -> list:
     if not isinstance(value, list):
-        raise EngineError(EngineFailure.RESPONSE)
+        raise EngineError(EngineFailure.RESPONSE, branch="json_array")
     return value
 
 
@@ -104,10 +104,10 @@ async def follow_pages(
         if response.status_code not in {301, 302, 303, 307, 308}:
             return response
         if response.status_code in {307, 308} and response.request.method == "POST":
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="redirect_post")
         target = same_origin_url(response.headers.get("location"), response.url, origin)
         response = await client.get(target, follow_redirects=False)
-    raise EngineError(EngineFailure.RESPONSE)
+    raise EngineError(EngineFailure.RESPONSE, branch="redirect_limit")
 
 
 def parse_page(response: httpx.Response) -> BeautifulSoup:
@@ -124,18 +124,18 @@ async def _submit_form(
     *, image: SearchImage | None = None, image_url: str | None = None,
 ) -> httpx.Response:
     if form.get("method", "get").casefold() != "post":
-        raise EngineError(EngineFailure.RESPONSE)
+        raise EngineError(EngineFailure.RESPONSE, branch="form_method")
     files = None
     url_name = None
     if image is not None:
         file_input = form.select_one('input[type="file"][name]:not([disabled])')
         if not file_input:
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="form_file_input")
         files = {file_input["name"]: image_part(image)}
     if image_url is not None:
         url_input = form.select_one('input[name="url"]:not([disabled])')
         if not url_input:
-            raise EngineError(EngineFailure.RESPONSE)
+            raise EngineError(EngineFailure.RESPONSE, branch="form_url_input")
         url_name = url_input["name"]
     target = same_origin_url(form.get("action") or str(current.url), current.url, origin)
     fields: dict[str, list[str]] = {}

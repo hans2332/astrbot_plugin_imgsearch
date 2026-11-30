@@ -49,10 +49,11 @@ class EngineFailure(Enum):
 
 
 class EngineError(Exception):
-    def __init__(self, reason: EngineFailure, *, detail: str = ""):
+    def __init__(self, reason: EngineFailure, *, detail: str = "", branch: str = ""):
         super().__init__(reason.value)
         self.reason = reason
         self.detail = detail
+        self.branch = branch
 
 
 class Engine(Protocol):
