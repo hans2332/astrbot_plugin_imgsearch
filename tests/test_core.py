@@ -453,8 +453,12 @@ def test_llm_tool_defaults_named_toggle_and_single_delivery(runtime, plugin, ada
         assert calls == [("alpha", data), ("beta", data), ("beta", data)]
 
         no_image = ProviderRequest(func_tool=tools)
-        await plugin.configure_tool_for_request(adapters("没有图片"), no_image)
-        assert no_image.func_tool.get_tool(TOOL) is None
+        no_image_event = adapters("没有图片")
+        await plugin.configure_tool_for_request(no_image_event, no_image)
+        assert no_image.func_tool.get_tool(TOOL) is tool
+        assert [result async for result in tool.handler(no_image_event)] == [
+            "请发送图片，或引用一条图片消息。"
+        ]
 
         monkeypatch.setitem(plugin.config, "llm_tool_enabled", False)
         off = adapters("这张图出自哪里", Image.fromBytes(data))
@@ -465,6 +469,30 @@ def test_llm_tool_defaults_named_toggle_and_single_delivery(runtime, plugin, ada
         assert [result async for result in tool.handler(off)] == ["以图搜图工具已关闭。"]
         off.bot.call_action.assert_not_awaited()
         assert len(calls) == 3
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_llm_tool_stays_registered_without_attachment_or_context(
+    plugin, adapters, runtime, fake_engines
+):
+    from astrbot.api import ToolSet
+    from astrbot.api.provider import ProviderRequest
+
+    _, tool = runtime
+    _, calls = fake_engines
+
+    async def scenario():
+        tools = ToolSet(tools=[tool])
+        req = ProviderRequest(func_tool=tools)
+        event = adapters("帮我找一下刚才那张图的出处")
+        await plugin.configure_tool_for_request(event, req)
+        assert req.func_tool.get_tool(TOOL) is tool
+        assert [result async for result in tool.handler(event)] == [
+            "请发送图片，或引用一条图片消息。"
+        ]
+        event.bot.call_action.assert_not_awaited()
+        assert not calls
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
 

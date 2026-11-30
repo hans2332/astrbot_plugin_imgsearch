@@ -288,9 +288,7 @@ class ImgSearchPlugin(Star):
 
     @filter.on_llm_request()
     async def configure_tool_for_request(self, event: AstrMessageEvent, request: ProviderRequest) -> None:
-        if self.config.get("llm_tool_enabled", True) and (
-            find_attachment(event) or self._context_latest(event)
-        ):
+        if self.config.get("llm_tool_enabled", True):
             return
         if request.func_tool and request.func_tool.get_tool(TOOL_NAME):
             request.func_tool = ToolSet(
