@@ -40,7 +40,7 @@ class ImageContext:
             entries = self._sessions[origin] = deque()
         self._sessions.move_to_end(origin)
         entry = ContextImage(attachment, sender_id, now)
-        if entries and entries[-1].attachment == attachment:
+        if entries and entries[-1].attachment == attachment and entries[-1].sender_id == sender_id:
             entries[-1] = entry  # 同一张图重复出现只刷新时间，不重复占位。
         else:
             entries.append(entry)
@@ -50,7 +50,7 @@ class ImageContext:
             self._sessions.popitem(last=False)
 
     def latest(
-        self, origin: str, *, ttl_seconds: float, now: float | None = None
+        self, origin: str, sender_id: str, *, ttl_seconds: float, now: float | None = None
     ) -> ContextImage | None:
         now = time.monotonic() if now is None else now
         self._prune(now, ttl_seconds)
@@ -58,7 +58,7 @@ class ImageContext:
         if not entries:
             return None
         self._sessions.move_to_end(origin)
-        return entries[-1]
+        return next((entry for entry in reversed(entries) if entry.sender_id == sender_id), None)
 
     def _prune(self, now: float, ttl_seconds: float) -> None:
         if ttl_seconds <= 0:

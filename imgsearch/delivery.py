@@ -1,6 +1,7 @@
 """从结构化结果生成结论，并通过 OneBot 转发或普通文本发送。"""
 
 import asyncio
+from time import monotonic
 from collections.abc import Awaitable, Callable
 
 from aiocqhttp.exceptions import ActionFailed, ApiNotAvailable, HttpFailed
@@ -9,6 +10,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.api.message_components import Image, Node, Nodes, Plain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
+from .diagnostics import log_stage
 from .engines import EngineResult, SearchHit
 
 MAX_HITS_PER_ENGINE = 3
@@ -57,8 +59,11 @@ async def send_results(
     event: AstrMessageEvent,
     results: list[EngineResult],
     fetch_image: Callable[[str], Awaitable[bytes | None]] | None = None,
+    *,
+    search_id: str = "",
 ) -> None:
     if isinstance(event, AiocqhttpMessageEvent):
+        started = monotonic()
         blocks = [_engine_block(result) for result in results]
         # 转发节点里的远程图会被 AstrBot 在发送时下载转 base64，链接失效会拖垮整条
         # 转发；改为先由插件自己下载（走插件代理、失败即跳过），拿到字节才嵌图。
@@ -69,6 +74,8 @@ async def send_results(
                 fetched = await asyncio.gather(*(fetch_image(thumb) for _, thumb in wanted))
                 for (i, _), data in zip(wanted, fetched):
                     images[i] = data
+        log_stage(search_id, "thumbnails", started)
+        started = monotonic()
         nodes = [Node(
             content=[Plain(_summary(results))], name="以图搜图", uin=event.get_self_id(),
         )]
@@ -78,8 +85,11 @@ async def send_results(
                 # 首条结果直接展示缩略图，不用点进网址也能看到图。
                 content.append(Image.fromBytes(data))
             nodes.append(Node(content=content, name="以图搜图", uin=event.get_self_id()))
+        log_stage(search_id, "forward_build", started)
+        started = monotonic()
         try:
             await event.send(MessageChain([Nodes(nodes)]))
+            log_stage(search_id, "forward_send", started)
             return
         except (ActionFailed, ApiNotAvailable, NotImplementedError) as exc:
             logger.warning("合并转发被适配器拒绝，降级为文本（%s）", type(exc).__name__)
@@ -87,5 +97,7 @@ async def send_results(
             if exc.status_code not in {404, 405, 501}:
                 raise
             logger.warning("适配器不支持合并转发，降级为文本（HTTP %s）", exc.status_code)
+    started = monotonic()
     for line in result_lines(results):
         await event.send(MessageChain([Plain(line)]))
+    log_stage(search_id, "text_send", started)

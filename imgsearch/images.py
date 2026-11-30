@@ -1,6 +1,7 @@
 """从消息附件独立读取参考图和实际待搜图，并校验 dHash。"""
 
 import asyncio
+from time import monotonic
 import base64
 from dataclasses import dataclass, replace
 from io import BytesIO
@@ -15,6 +16,7 @@ from astrbot.api.message_components import Image, Reply
 from PIL import Image as PillowImage
 from PIL import ImageOps
 
+from .diagnostics import log_stage
 from .engines import SearchImage
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -117,23 +119,42 @@ async def inspect_image(content: bytes, label: str) -> tuple[SearchImage, int]:
     return SearchImage(content, media_type, f"image.{extension}"), fingerprint
 
 
-async def _load(value: str, label: str) -> tuple[SearchImage, int]:
+async def _load(value: str, label: str, search_id: str, stage: str) -> tuple[SearchImage, int]:
+    started = monotonic()
     try:
         content = await _read_image(value)
     except (OSError, ValueError, TimeoutError, httpx.HTTPError) as exc:
+        log_stage(search_id, f"{stage}_read", started, "failed")
         logger.warning("%s读取失败（%s）", label, type(exc).__name__)
         raise ImageError(f"无法读取或解码{label}，请重新发送图片。") from None
-    return await inspect_image(content, label)
+    except asyncio.CancelledError:
+        log_stage(search_id, f"{stage}_read", started, "cancelled")
+        raise
+    log_stage(search_id, f"{stage}_read", started)
+    started = monotonic()
+    outcome = "failed"
+    try:
+        result = await inspect_image(content, label)
+        outcome = "ok"
+        return result
+    finally:
+        log_stage(search_id, f"{stage}_decode_hash", started, outcome)
 
 
-async def reference_hash(attachment: Attachment) -> int:
-    _, fingerprint = await _load(attachment.reference, "参考图片")
-    return fingerprint
+async def reference_hash(attachment: Attachment, search_id: str = "") -> int:
+    started = monotonic()
+    try:
+        _, fingerprint = await _load(attachment.reference, "参考图片", search_id, "reference")
+        return fingerprint
+    finally:
+        log_stage(search_id, "reference_task", started, "finished")
 
 
-async def verified_image(attachment: Attachment, reference: int, threshold: float) -> SearchImage:
-    image, candidate = await _load(attachment.candidate, "待搜索图片")
+async def verified_image(attachment: Attachment, reference: int, threshold: float, search_id: str = "") -> SearchImage:
+    image, candidate = await _load(attachment.candidate, "待搜索图片", search_id, "candidate")
+    started = monotonic()
     similarity = 1 - (reference ^ candidate).bit_count() / 64
+    log_stage(search_id, "identity_check", started, "ok" if similarity >= threshold else "mismatch")
     if similarity < threshold:
         raise ImageError(
             f"待搜索图片与参考图片不一致（{similarity:.1%}，阈值 {threshold:.1%}），请重新发送图片。"

@@ -53,7 +53,7 @@ class YandexImages:
             check_json_status(payload)
             link = _search_link(payload)
             if not link:
-                raise EngineError(EngineFailure.RESPONSE)
+                raise EngineError(EngineFailure.RESPONSE, detail="upload_json: missing result link")
             if link.startswith(("cbir_id=", "rpt=")):
                 link = f"/images/search?{link}"
             url = engine_url(link, response.url, HOSTS)
@@ -84,7 +84,8 @@ class YandexImages:
             "no similar images", "no sites found", "no matches", "ничего не найдено", "похожие изображения не найдены",
         )):
             return []
-        raise EngineError(EngineFailure.RESPONSE)
+        title = page.title.get_text(" ", strip=True)[:160] if page.title else "(无标题)"
+        raise EngineError(EngineFailure.RESPONSE, detail=f"result_page: title={title}")
 
 
 def _search_link(payload: dict) -> str:

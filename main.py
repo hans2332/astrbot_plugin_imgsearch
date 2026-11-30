@@ -2,10 +2,12 @@
 
 import asyncio
 import math
+from time import monotonic, time
+from uuid import uuid4
 
 import httpx
 
-from astrbot.api import AstrBotConfig, ToolSet, llm_tool
+from astrbot.api import AstrBotConfig, ToolSet, llm_tool, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.star import Context, Star
@@ -20,6 +22,7 @@ from .imgsearch.clients.tracemoe import TraceMoe
 from .imgsearch.clients.yandex import YandexImages
 from .imgsearch.context import ImageContext
 from .imgsearch.delivery import send_results
+from .imgsearch.diagnostics import log_stage
 from .imgsearch.engines import Engine, EngineRegistry, normalize, search_engines
 from .imgsearch.images import (
     Attachment,
@@ -103,11 +106,11 @@ class ImgSearchPlugin(Star):
     def _key(event: AstrMessageEvent) -> SessionKey:
         return event.unified_msg_origin, event.get_sender_id()
 
-    def _context_latest(self, origin: str) -> Attachment | None:
+    def _context_latest(self, event: AstrMessageEvent) -> Attachment | None:
         if not self.config.get("image_context_enabled", True):
             return None
         entry = self.image_context.latest(
-            origin, ttl_seconds=self._number("image_context_ttl_seconds", 0, 0)
+            *self._key(event), ttl_seconds=self._number("image_context_ttl_seconds", 0, 0)
         )
         return entry.attachment if entry else None
 
@@ -150,11 +153,32 @@ class ImgSearchPlugin(Star):
         attachment: Attachment,
         engines: list[Engine],
         reference: asyncio.Task[int] | None = None,
+        search_id: str = "",
     ) -> None:
+        search_id = search_id or uuid4().hex[:12]
+        started = monotonic()
+        timestamp = getattr(event.message_obj, "timestamp", None)
+        if isinstance(timestamp, (int, float)) and 0 < timestamp <= time():
+            logger.info("搜图 %s stage=handoff elapsed_ms=%.0f", search_id, (time() - timestamp) * 1000)
+        log_stage(search_id, "ack_dispatch", started)
         try:
-            fingerprint = await asyncio.shield(reference) if reference else await reference_hash(attachment)
+            async with asyncio.timeout(2):
+                await self._say(event, "正在搜图…")
+        except Exception:
+            log_stage(search_id, "ack_send", started, "failed")
+        else:
+            log_stage(search_id, "ack_send", started)
+        try:
+            waiting = monotonic()
+            if reference:
+                try:
+                    fingerprint = await asyncio.shield(reference)
+                finally:
+                    log_stage(search_id, "reference_wait", waiting, "finished")
+            else:
+                fingerprint = await reference_hash(attachment, search_id)
             image = await verified_image(
-                attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1)
+                attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1), search_id
             )
         except ImageError as exc:
             await self._say(event, str(exc))
@@ -170,8 +194,10 @@ class ImgSearchPlugin(Star):
             },
             image_host=bool(self.config.get("image_host_enabled", True)),
             image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
+            search_id=search_id,
         )
-        await send_results(event, results, fetch_image=self._fetch_thumbnail)
+        await send_results(event, results, fetch_image=self._fetch_thumbnail, search_id=search_id)
+        log_stage(search_id, "total", started)
 
     async def _fetch_thumbnail(self, url: str) -> bytes | None:
         """下载引擎结果的缩略图供转发节点展示；任何失败都返回 None，只影响展示。"""
@@ -209,13 +235,14 @@ class ImgSearchPlugin(Star):
         if not selection:
             used_context = False
             if attachment is None:
-                attachment = self._context_latest(event.unified_msg_origin)
+                attachment = self._context_latest(event)
                 used_context = attachment is not None
             if attachment is None:
                 await self._say(event, "请同时发送图片，或引用一条图片消息。")
                 return
-            reference = asyncio.create_task(reference_hash(attachment))
-            pending = PendingImage(attachment, reference)
+            search_id = uuid4().hex[:12]
+            reference = asyncio.create_task(reference_hash(attachment, search_id))
+            pending = PendingImage(attachment, reference, search_id)
             self.sessions.put(key, pending, self._number("session_timeout_seconds", 120, 0.001))
             try:
                 await asyncio.shield(reference)
@@ -226,7 +253,7 @@ class ImgSearchPlugin(Star):
                 return
             if self.sessions.get(key) is pending:
                 choices = "、".join(engine.name for engine in enabled)
-                note = "（已使用本会话最近的一张图片）" if used_context else ""
+                note = "（已使用你在本会话最近的一张图片）" if used_context else ""
                 await self._say(event, f"请选择搜图引擎，回复名称、ID 或别名：{choices}{note}")
             return
 
@@ -235,7 +262,7 @@ class ImgSearchPlugin(Star):
             await self._say(event, "该搜图引擎未启用或无法识别，请回复可用的引擎名称、ID 或别名。")
             return
         if attachment is None and pending is None:
-            attachment = self._context_latest(event.unified_msg_origin)
+            attachment = self._context_latest(event)
         if attachment is None and pending is None:
             reason = (
                 "图片等待已过期，请重新发起搜图。" if key in self.sessions
@@ -247,12 +274,12 @@ class ImgSearchPlugin(Star):
         if attachment is not None:
             await self._search(event, attachment, [engine])
         else:
-            await self._search(event, pending.attachment, [engine], pending.reference)
+            await self._search(event, pending.attachment, [engine], pending.reference, pending.search_id)
 
     @filter.on_llm_request()
     async def configure_tool_for_request(self, event: AstrMessageEvent, request: ProviderRequest) -> None:
         if self.config.get("llm_tool_enabled", True) and (
-            find_attachment(event) or self._context_latest(event.unified_msg_origin)
+            find_attachment(event) or self._context_latest(event)
         ):
             return
         if request.func_tool and request.func_tool.get_tool(TOOL_NAME):
@@ -266,7 +293,7 @@ class ImgSearchPlugin(Star):
         if not self.config.get("llm_tool_enabled", True):
             yield "以图搜图工具已关闭。"
             return
-        attachment = find_attachment(event) or self._context_latest(event.unified_msg_origin)
+        attachment = find_attachment(event) or self._context_latest(event)
         if attachment is None:
             yield "请发送图片，或引用一条图片消息。"
             return

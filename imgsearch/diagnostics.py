@@ -3,6 +3,9 @@
 import re
 from collections.abc import Iterable
 from pathlib import Path
+from time import monotonic
+
+from astrbot.api import logger
 from urllib.parse import unquote
 
 import httpx
@@ -71,3 +74,10 @@ def failure_detail(exc: Exception, response: httpx.Response | None, secrets: Ite
     if isinstance(upstream, str) and upstream:
         parts.append(f"upstream={upstream}")
     return _redact(" ".join(parts), secrets)
+
+def log_stage(search_id: str, stage: str, started: float, outcome: str = "ok") -> None:
+    if search_id:
+        logger.info(
+            "搜图 %s stage=%s elapsed_ms=%.0f outcome=%s",
+            search_id, stage, (monotonic() - started) * 1000, outcome,
+        )

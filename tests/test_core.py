@@ -536,7 +536,7 @@ def test_forward_fallback_and_text_platform(plugin, adapters, fake_engines):
         await plugin.on_image_search_message(onebot)
         onebot.bot.call_action.assert_awaited_once()
         fallback = [call.kwargs["message"][0]["data"]["text"] for call in onebot.bot.send_group_msg.await_args_list]
-        assert fallback == node_texts(onebot)
+        assert fallback == ["正在搜图…", *node_texts(onebot)]
 
         text = adapters("搜图 alpha", image, onebot=False)
         await plugin.on_image_search_message(text)
