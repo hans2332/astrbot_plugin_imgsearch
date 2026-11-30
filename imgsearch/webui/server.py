@@ -273,6 +273,7 @@ class WebUI:
                 credentials=self.config.get("credentials", {}),
                 engine_options={
                     "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
+                    "serpapi": {"lens": bool(self.config.get("serpapi_lens_trial", False))},
                 },
                 image_host=bool(self.config.get("image_host_enabled", True)),
                 image_host_key=str(self.config.get("imgbb_api_key", "") or ""),

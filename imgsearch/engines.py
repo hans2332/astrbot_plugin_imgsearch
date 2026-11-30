@@ -32,6 +32,8 @@ class SearchHit:
     similarity: float | None = None  # 统一为 0 到 1
     thumbnail: str | None = None
     verified_source: bool = False  # 客户端确认链接指向可作为结论的来源
+    match_level: str = "unverified"
+    match_basis: str = ""
 
 
 class EngineFailure(Enum):
@@ -71,6 +73,7 @@ class EngineResult:
     engine: Engine
     hits: tuple[SearchHit, ...] = ()
     error: str | None = None
+    unfinished: bool = False
 
 
 def normalize(name: str) -> str:
@@ -170,6 +173,7 @@ async def search_engines(
     image_host: bool = False,
     image_host_key: str = "",
     search_id: str = "",
+    deadline: float | None = None,
 ) -> list[EngineResult]:
     search_id = search_id or uuid4().hex[:12]
     started = monotonic()
@@ -183,7 +187,8 @@ async def search_engines(
     ):
         # QQ 等来源的签名链接可能只对机器人可读，各引擎共用一次上传得到的直链。
         try:
-            async with asyncio.timeout(timeout):
+            upload_budget = timeout if deadline is None else min(timeout, max(0, deadline + 5 - monotonic()))
+            async with asyncio.timeout(upload_budget):
                 async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
                     hosted_url = await upload_imgbb(image.content, client, key)
         except asyncio.CancelledError:
@@ -238,7 +243,15 @@ async def search_engines(
                     client.event_hooks["response"].append(remember_response)
                     options = engine_options.get(engine.id) if engine_options else None
                     hits = await engine.search(target, client, credentials.get(engine.id, {}), options)
-                    result = EngineResult(engine, tuple(hits))
+                    raw_count = len(hits)
+                    ordered = sorted(
+                        hits, key=lambda hit: hit.similarity if hit.similarity is not None else -1,
+                        reverse=True,
+                    )
+                    unique_hits = {}
+                    for hit in ordered:
+                        unique_hits.setdefault((hit.url, hit.title), hit)
+                    result = EngineResult(engine, tuple(unique_hits.values())[:10])
         except Exception as exc:
             reason = _failure_reason(exc)
             logger.warning(
@@ -248,8 +261,8 @@ async def search_engines(
             )
             return EngineResult(engine, error=reason)
         logger.info(
-            "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=%d",
-            search_id, engine.id, number, mode, source, (monotonic() - started) * 1000, len(result.hits),
+            "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=%d raw_hits=%d",
+            search_id, engine.id, number, mode, source, (monotonic() - started) * 1000, len(result.hits), raw_count,
         )
         return result
 
@@ -274,4 +287,35 @@ async def search_engines(
         )
         return result
 
-    return await asyncio.gather(*(run(engine) for engine in engines))
+    if deadline is None:
+        return await asyncio.gather(*(run(engine) for engine in engines))
+
+    if monotonic() >= deadline + 5:
+        for engine in engines:
+            logger.info("搜图 %s engine=%s final=late", search_id, engine.id)
+        return [EngineResult(engine, unfinished=True) for engine in engines]
+    tasks = [asyncio.create_task(run(engine)) for engine in engines]
+    pending = set(tasks)
+    try:
+        for until in (deadline, deadline + 5):
+            while pending and (remaining := until - monotonic()) > 0:
+                completed, pending = await asyncio.wait(
+                    pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
+                )
+                if until > deadline and any(task.result().hits for task in completed):
+                    break
+            if not pending or any(task.done() and task.result().hits for task in tasks):
+                break
+        results = []
+        for engine, task in zip(engines, tasks):
+            if task.done():
+                results.append(task.result())
+            else:
+                logger.info("搜图 %s engine=%s final=late", search_id, engine.id)
+                results.append(EngineResult(engine, unfinished=True))
+        return results
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)

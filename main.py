@@ -23,7 +23,7 @@ from .imgsearch.clients.yandex import YandexImages
 from .imgsearch.context import ImageContext
 from .imgsearch.delivery import send_results
 from .imgsearch.diagnostics import log_stage
-from .imgsearch.engines import Engine, EngineRegistry, normalize, search_engines
+from .imgsearch.engines import Engine, EngineRegistry, EngineResult, normalize, search_engines
 from .imgsearch.images import (
     Attachment,
     ImageError,
@@ -157,6 +157,8 @@ class ImgSearchPlugin(Star):
     ) -> None:
         search_id = search_id or uuid4().hex[:12]
         started = monotonic()
+        seconds = self._number("search_soft_deadline_seconds", 20, 0)
+        deadline = started + seconds if seconds else None
         timestamp = getattr(event.message_obj, "timestamp", None)
         if isinstance(timestamp, (int, float)) and 0 < timestamp <= time():
             logger.info("搜图 %s stage=handoff elapsed_ms=%.0f", search_id, (time() - timestamp) * 1000)
@@ -169,33 +171,41 @@ class ImgSearchPlugin(Star):
         else:
             log_stage(search_id, "ack_send", started)
         try:
-            waiting = monotonic()
-            if reference:
-                try:
-                    fingerprint = await asyncio.shield(reference)
-                finally:
-                    log_stage(search_id, "reference_wait", waiting, "finished")
-            else:
-                fingerprint = await reference_hash(attachment, search_id)
-            image = await verified_image(
-                attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1), search_id
-            )
+            async with asyncio.timeout(None if deadline is None else max(0, deadline + 5 - monotonic())):
+                waiting = monotonic()
+                if reference:
+                    try:
+                        fingerprint = await asyncio.shield(reference)
+                    finally:
+                        log_stage(search_id, "reference_wait", waiting, "finished")
+                else:
+                    fingerprint = await reference_hash(attachment, search_id)
+                image = await verified_image(
+                    attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1), search_id
+                )
         except ImageError as exc:
             await self._say(event, str(exc))
+            log_stage(search_id, "total", started, "image_error")
             return
-        results = await search_engines(
-            engines,
-            image,
-            proxy=self.config.get("proxy", "").strip() or None,
-            timeout=self._number("engine_timeout_seconds", 25, 0.001),
-            credentials=self.config.get("credentials", {}),
-            engine_options={
-                "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
-            },
-            image_host=bool(self.config.get("image_host_enabled", True)),
-            image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
-            search_id=search_id,
-        )
+        except TimeoutError:
+            log_stage(search_id, "deadline", started, "image_preparation_timeout")
+            results = [EngineResult(engine, unfinished=True) for engine in engines]
+        else:
+            results = await search_engines(
+                engines,
+                image,
+                proxy=self.config.get("proxy", "").strip() or None,
+                timeout=self._number("engine_timeout_seconds", 25, 0.001),
+                credentials=self.config.get("credentials", {}),
+                engine_options={
+                    "tracemoe": {"cut_borders": bool(self.config.get("tracemoe_cut_borders", True))},
+                    "serpapi": {"lens": bool(self.config.get("serpapi_lens_trial", False))},
+                },
+                image_host=bool(self.config.get("image_host_enabled", True)),
+                image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
+                search_id=search_id,
+                deadline=deadline,
+            )
         await send_results(event, results, fetch_image=self._fetch_thumbnail, search_id=search_id)
         log_stage(search_id, "total", started)
 

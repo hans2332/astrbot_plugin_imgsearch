@@ -24,6 +24,10 @@ def _summary(results: list[EngineResult]) -> str:
         return f"来源：{source.title}\n{source.url}"
     if any(result.hits for result in results):
         return "找到候选结果，暂未确认可信来源。"
+    if results and all(result.error or result.unfinished for result in results):
+        return "本轮未能完成搜索。"
+    if any(result.unfinished for result in results):
+        return "已完成的引擎暂无匹配，部分引擎未完成。"
     return "没搜到"
 
 
@@ -37,17 +41,25 @@ def _top_hits(result: EngineResult) -> list[SearchHit]:
     return ordered[:MAX_HITS_PER_ENGINE]
 
 
+def _match_label(hit: SearchHit) -> str:
+    level = {"exact": "画面匹配", "similar": "相似", "unrelated": "不相关"}.get(hit.match_level, "未核验")
+    basis = f"（{hit.match_basis}）" if hit.match_basis else ""
+    return f"匹配：{level}{basis}"
+
+
 def _engine_block(result: EngineResult) -> tuple[str, str | None]:
     """返回单个引擎的文本（首条完整展示、其余只给网址）和首条结果的缩略图。"""
     name = result.engine.name
+    if result.unfinished:
+        return f"{name}\n本轮未完成（达到搜索截止时间）", None
     if result.error:
         return f"{name}\n失败：{result.error}", None
     if not result.hits:
         return f"{name}\n无匹配", None
     top, *rest = _top_hits(result)
     score = f"{top.similarity:.1%}" if top.similarity is not None else "未提供"
-    lines = [name, top.title, top.url, f"相似度：{score}"]
-    lines.extend(hit.url for hit in rest)
+    lines = [name, top.title, top.url, f"相似度：{score}", _match_label(top)]
+    lines.extend(f"{hit.url}\n{_match_label(hit)}" for hit in rest)
     return "\n".join(lines), top.thumbnail
 
 
@@ -71,9 +83,17 @@ async def send_results(
         if fetch_image is not None:
             wanted = [(i, thumb) for i, (_, thumb) in enumerate(blocks) if thumb]
             if wanted:
-                fetched = await asyncio.gather(*(fetch_image(thumb) for _, thumb in wanted))
-                for (i, _), data in zip(wanted, fetched):
-                    images[i] = data
+                tasks = {asyncio.create_task(fetch_image(thumb)): i for i, thumb in wanted}
+                try:
+                    done, _ = await asyncio.wait(tasks, timeout=3)
+                    for task in done:
+                        if not task.cancelled() and task.exception() is None:
+                            images[tasks[task]] = task.result()
+                finally:
+                    for task in tasks:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
         log_stage(search_id, "thumbnails", started)
         started = monotonic()
         nodes = [Node(
@@ -87,16 +107,25 @@ async def send_results(
             nodes.append(Node(content=content, name="以图搜图", uin=event.get_self_id()))
         log_stage(search_id, "forward_build", started)
         started = monotonic()
-        try:
-            await event.send(MessageChain([Nodes(nodes)]))
-            log_stage(search_id, "forward_send", started)
-            return
-        except (ActionFailed, ApiNotAvailable, NotImplementedError) as exc:
-            logger.warning("合并转发被适配器拒绝，降级为文本（%s）", type(exc).__name__)
-        except HttpFailed as exc:
-            if exc.status_code not in {404, 405, 501}:
-                raise
-            logger.warning("适配器不支持合并转发，降级为文本（HTTP %s）", exc.status_code)
+        for with_images in (True, False) if any(images) else (False,):
+            if not with_images:
+                nodes = [Node(content=[node.content[0]], name=node.name, uin=node.uin) for node in nodes]
+            outcome = "failed"
+            started = monotonic()
+            try:
+                await event.send(MessageChain([Nodes(nodes)]))
+                outcome = "ok"
+                return
+            except ActionFailed as exc:
+                logger.warning("合并转发被适配器拒绝（%s）", type(exc).__name__)
+            except (ApiNotAvailable, NotImplementedError):
+                break
+            except HttpFailed as exc:
+                if exc.status_code not in {404, 405, 501}:
+                    raise
+                break
+            finally:
+                log_stage(search_id, "forward_send" if with_images else "text_forward_send", started, outcome)
     started = monotonic()
     for line in result_lines(results):
         await event.send(MessageChain([Plain(line)]))
