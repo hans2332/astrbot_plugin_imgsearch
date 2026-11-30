@@ -27,8 +27,8 @@ def check_status(response: httpx.Response) -> None:
 def json_object(response: httpx.Response) -> dict:
     try:
         data = response.json()
-    except ValueError:
-        raise EngineError(EngineFailure.RESPONSE) from None
+    except ValueError as exc:
+        raise EngineError(EngineFailure.RESPONSE) from exc
     if not isinstance(data, dict):
         raise EngineError(EngineFailure.RESPONSE)
     return data

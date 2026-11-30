@@ -85,6 +85,9 @@ def test_serpapi_failure_stays_distinct(serpapi_search, scenario, status, failur
     reason = importlib.import_module(MODULE).EngineFailure[failure].value
     assert count == 1 and result.error == reason and result.hits == ()
     assert reason in caplog.text and API_KEY not in caplog.text and PHOTO_URL not in caplog.text
+    assert f"last_http={status}" in caplog.text
+    if scenario == "invalid_image":
+        assert "upstream=error=Could not access the image_url." in caplog.text
 
 
 @pytest.mark.parametrize(("options", "failure"), [

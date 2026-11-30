@@ -4,6 +4,8 @@ import asyncio
 import base64
 import importlib
 import json
+import logging
+import re
 from pathlib import Path
 from unittest.mock import ANY, AsyncMock
 from urllib.parse import parse_qs
@@ -142,8 +144,9 @@ def test_failed_upload_keeps_original(runtime, monkeypatch, error):
     assert result.error is None and result.hits
 
 
-def test_url_failure_falls_back_to_upload(runtime, monkeypatch):
+def test_url_failure_falls_back_to_upload(runtime, caplog):
     module = importlib.import_module(MODULE)
+    caplog.set_level(logging.INFO, logger=module.logger.name)
     engine = StubEngine("flaky", url_capable=True, fail_on_url=True)
     image = module.SearchImage(IMAGE, "image/png", "fixture.png", image_url=SOURCE_URL)
     result, = asyncio.run(module.search_engines(
@@ -151,16 +154,80 @@ def test_url_failure_falls_back_to_upload(runtime, monkeypatch):
     ))
     assert engine.seen_urls == [SOURCE_URL, None]  # 先链接、失败后直传
     assert result.error is None and result.hits
+    messages = [record.getMessage() for record in caplog.records if "engine=flaky" in record.getMessage()]
+    assert len(messages) == 3
+    assert len({message.split()[1] for message in messages}) == 1
+    assert re.search(r"attempt=1 mode=url source=original elapsed_ms=\d+ hits=0 reason=", messages[0])
+    assert re.search(r"attempt=2 mode=file source=none elapsed_ms=\d+ hits=1", messages[1])
+    assert re.search(r"final=ok attempts=2 elapsed_ms=\d+ hits=1", messages[2])
 
 
-def test_timeout_does_not_retry(runtime, monkeypatch):
+def test_timeout_does_not_retry(runtime, caplog):
     module = importlib.import_module(MODULE)
+    caplog.set_level(logging.INFO, logger=module.logger.name)
     engine = StubEngine("slow", url_capable=True, slow=True)
     image = module.SearchImage(IMAGE, "image/png", "fixture.png", image_url=SOURCE_URL)
     result, = asyncio.run(module.search_engines(
         [engine], image, proxy=None, timeout=0.2, credentials={},
     ))
     assert result.error == "搜索超时" and engine.seen_urls == [SOURCE_URL]
+    assert "TimeoutError" in caplog.text
+    assert re.search(r"engine=slow final=failed attempts=1 elapsed_ms=\d+ hits=0", caplog.text)
+
+
+def test_no_match_logs_zero_results(runtime, caplog):
+    module = importlib.import_module(MODULE)
+    caplog.set_level(logging.INFO, logger=module.logger.name)
+    engine = StubEngine("empty", url_capable=False)
+    engine.search = AsyncMock(return_value=[])
+    result, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+        proxy=None, timeout=1, credentials={},
+    ))
+    assert result.error is None
+    assert re.search(r"engine=empty final=ok attempts=1 elapsed_ms=\d+ hits=0", caplog.text)
+
+
+@pytest.mark.parametrize("sensitive", [
+    "https://user:pass@cdn.example/private?sig=hidden%20suffix",
+    "https%3A%2F%2Fcdn.example%2Fprivate%3Fsig%3Dhidden",
+    "Authorization: Bearer hidden",
+    "Cookie: sid=hidden; second=other",
+    "Cookie=" + "x" * 40 + "; second=other",
+    '{"api_key": "hidden"}',
+    "Bearer hidden",
+    "data:image/png;base64,hidden",
+    "configured-secret",
+])
+def test_error_detail_is_redacted(runtime, sensitive):
+    diagnostics = importlib.import_module(MODULE.rsplit(".", 1)[0] + ".diagnostics")
+    detail = diagnostics.failure_detail(
+        ValueError("rejected\n" + sensitive), None, ["configured-secret"],
+    )
+    assert "ValueError: rejected" in detail
+    assert not any(word in detail for word in ("hidden", "suffix", "private", "other", "configured-secret", "\n"))
+
+
+def test_later_request_error_does_not_log_previous_response(runtime, monkeypatch, caplog):
+    module = importlib.import_module(MODULE)
+
+    def handler(request):
+        if request.url.path == "/landing":
+            return httpx.Response(200, json={"message": "previous page"})
+        raise httpx.ReadError("peer reset: Cookie=sid=hidden", request=request)
+
+    class MultiStep(StubEngine):
+        async def search(self, image, client, credentials, options=None):
+            await client.get("https://example.com/landing")
+            await client.get("https://example.com/result")
+
+    patch_transport(monkeypatch, handler)
+    result, = asyncio.run(module.search_engines(
+        [MultiStep("multi", url_capable=False)], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+        proxy=None, timeout=1, credentials={},
+    ))
+    assert result.error and "ReadError: peer reset" in caplog.text
+    assert all(value not in caplog.text for value in ("last_http=200", "previous page", "hidden"))
 
 
 def run_engine(runtime, monkeypatch, engine_id, handler, credentials, options=None):

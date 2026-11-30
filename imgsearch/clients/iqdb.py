@@ -42,8 +42,8 @@ class IQDB:
         if result_area is None:
             if response.url.params.get("botcheck") == "failed":
                 raise EngineError(EngineFailure.ACCESS)
-            if page.select_one(".err, #err"):
-                raise EngineError(EngineFailure.IMAGE)
+            if error := page.select_one(".err, #err"):
+                raise EngineError(EngineFailure.IMAGE, detail=error.get_text(" ", strip=True))
             raise EngineError(EngineFailure.RESPONSE)
 
         hits = []
