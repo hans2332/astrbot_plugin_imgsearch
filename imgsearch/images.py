@@ -12,7 +12,7 @@ from urllib.request import url2pathname
 import httpx
 from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
-from astrbot.api.message_components import Image, Reply
+from astrbot.api.message_components import File, Image, Reply
 from PIL import Image as PillowImage
 from PIL import ImageOps
 
@@ -22,6 +22,10 @@ from .engines import SearchImage
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_PIXELS = 40_000_000
 IMAGE_READ_TIMEOUT = 10
+IMAGE_FILE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif"})
+IMAGE_FILE_MIME_TYPES = frozenset({
+    "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/bmp", "image/avif",
+})
 
 
 class ImageError(Exception):
@@ -32,30 +36,81 @@ class ImageError(Exception):
 class Attachment:
     reference: str
     candidate: str
+    content: bytes | None = None
+    from_file: bool = False
+
+
+def _is_image_file(part: File) -> bool:
+    for attr in ("mime", "mime_type", "media_type", "content_type"):
+        value = getattr(part, attr, "")
+        if isinstance(value, str) and value.split(";", 1)[0].strip().casefold() in IMAGE_FILE_MIME_TYPES:
+            return True
+    name = getattr(part, "name", "") or ""
+    raw_file = getattr(part, "file_", "") or ""
+    url = getattr(part, "url", "") or ""
+    candidates = [name]
+    if raw_file:
+        candidates.append(urlsplit(raw_file).path if raw_file.startswith(("http://", "https://", "file://")) else raw_file)
+    if url:
+        candidates.append(urlsplit(url).path)
+    for item in candidates:
+        suffix = Path(item).suffix.casefold()
+        if suffix in IMAGE_FILE_EXTENSIONS:
+            return True
+    return False
+
+
+def _is_readable_ref(value: str) -> bool:
+    if not value:
+        return False
+    if value.startswith(("https://", "http://", "base64://", "data:", "file://")):
+        return True
+    return Path(value).is_absolute()
+
+
+def _file_attachment(part: File) -> Attachment | None:
+    if not _is_image_file(part):
+        return None
+    # 不能直接读取 part.file 属性，否则在异步上下文中会触发同步下载警告。
+    url = getattr(part, "url", "") or ""
+    raw_file = getattr(part, "file_", "") or ""
+    readable_file = raw_file if _is_readable_ref(raw_file) else ""
+    reference = url or readable_file
+    candidate = readable_file or reference
+    if not reference and not candidate:
+        return None
+    return Attachment(reference, candidate, from_file=True)
+
+
+def _find_media_part(parts) -> Image | File | None:
+    image = next((part for part in parts if isinstance(part, Image)), None)
+    if image is not None:
+        return image
+    return next((part for part in parts if isinstance(part, File) and _is_image_file(part)), None)
 
 
 def find_attachment(event: AstrMessageEvent) -> Attachment | None:
     messages = event.get_messages()
-    image = next((part for part in messages if isinstance(part, Image)), None)
-    if image is None:
-        image = next(
+    part = _find_media_part(messages)
+    if part is None:
+        part = next(
             (
-                part
+                found
                 for reply in messages if isinstance(reply, Reply)
-                for part in (reply.chain or []) if isinstance(part, Image)
+                if (found := _find_media_part(reply.chain or [])) is not None
             ),
             None,
         )
-    if image is None:
+    if part is None:
         return None
+    if isinstance(part, File):
+        return _file_attachment(part)
 
     # OneBot 的 file 可能只是文件 ID。存在下载 URL 时仅采用明确的可读替代来源。
-    file = image.file or ""
-    readable_file = file.startswith(("https://", "http://", "base64://", "data:", "file://"))
-    if file and not readable_file:
-        readable_file = Path(file).is_absolute()
-    reference = image.url or (file if readable_file else image.path or file)
-    candidate = image.path or (file if readable_file else reference)
+    file = part.file or ""
+    readable_file = _is_readable_ref(file)
+    reference = part.url or (file if readable_file else part.path or file)
+    candidate = part.path or (file if readable_file else reference)
     return Attachment(reference, candidate)
 
 
@@ -119,18 +174,24 @@ async def inspect_image(content: bytes, label: str) -> tuple[SearchImage, int]:
     return SearchImage(content, media_type, f"image.{extension}"), fingerprint
 
 
-async def _load(value: str, label: str, search_id: str, stage: str) -> tuple[SearchImage, int]:
+async def _load(
+    value: str, label: str, search_id: str, stage: str, cached: bytes | None = None
+) -> tuple[SearchImage, int]:
     started = monotonic()
-    try:
-        content = await _read_image(value)
-    except (OSError, ValueError, TimeoutError, httpx.HTTPError) as exc:
-        log_stage(search_id, f"{stage}_read", started, "failed")
-        logger.warning("%s读取失败（%s）", label, type(exc).__name__)
-        raise ImageError(f"无法读取或解码{label}，请重新发送图片。") from None
-    except asyncio.CancelledError:
-        log_stage(search_id, f"{stage}_read", started, "cancelled")
-        raise
-    log_stage(search_id, f"{stage}_read", started)
+    if cached is not None:
+        content = cached
+        log_stage(search_id, f"{stage}_read", started)
+    else:
+        try:
+            content = await _read_image(value)
+        except (OSError, ValueError, TimeoutError, httpx.HTTPError) as exc:
+            log_stage(search_id, f"{stage}_read", started, "failed")
+            logger.warning("%s读取失败（%s）", label, type(exc).__name__)
+            raise ImageError(f"无法读取或解码{label}，请重新发送图片。") from None
+        except asyncio.CancelledError:
+            log_stage(search_id, f"{stage}_read", started, "cancelled")
+            raise
+        log_stage(search_id, f"{stage}_read", started)
     started = monotonic()
     outcome = "failed"
     try:
@@ -141,17 +202,34 @@ async def _load(value: str, label: str, search_id: str, stage: str) -> tuple[Sea
         log_stage(search_id, f"{stage}_decode_hash", started, outcome)
 
 
+async def cache_file_attachment(attachment: Attachment) -> Attachment | None:
+    """下载并校验 File 组件中的图片字节，供会话上下文缓存；失败时返回 None。"""
+    sources = list(dict.fromkeys(source for source in (attachment.candidate, attachment.reference) if source))
+    if not sources:
+        return None
+    last_exc: Exception | None = None
+    for source in sources:
+        try:
+            content = await _read_image(source)
+            await inspect_image(content, "文件图片")
+            return replace(attachment, content=content)
+        except (ImageError, OSError, ValueError, TimeoutError, httpx.HTTPError) as exc:
+            last_exc = exc
+    logger.warning("文件图片缓存失败（%s）", type(last_exc).__name__ if last_exc else "Unknown")
+    return None
+
+
 async def reference_hash(attachment: Attachment, search_id: str = "") -> int:
     started = monotonic()
     try:
-        _, fingerprint = await _load(attachment.reference, "参考图片", search_id, "reference")
+        _, fingerprint = await _load(attachment.reference, "参考图片", search_id, "reference", attachment.content)
         return fingerprint
     finally:
         log_stage(search_id, "reference_task", started, "finished")
 
 
 async def verified_image(attachment: Attachment, reference: int, threshold: float, search_id: str = "") -> SearchImage:
-    image, candidate = await _load(attachment.candidate, "待搜索图片", search_id, "candidate")
+    image, candidate = await _load(attachment.candidate, "待搜索图片", search_id, "candidate", attachment.content)
     started = monotonic()
     similarity = 1 - (reference ^ candidate).bit_count() / 64
     log_stage(search_id, "identity_check", started, "ok" if similarity >= threshold else "mismatch")
@@ -159,8 +237,8 @@ async def verified_image(attachment: Attachment, reference: int, threshold: floa
         raise ImageError(
             f"待搜索图片与参考图片不一致（{similarity:.1%}，阈值 {threshold:.1%}），请重新发送图片。"
         )
-    # 待搜图为本地文件时，也可使用已与它比对过的附件地址。
-    image_url = next(
+    # 待搜图为本地文件时，也可使用已与它比对过的附件地址；File 组件的临时下载链不直接交给引擎。
+    image_url = None if attachment.from_file else next(
         (value for value in (attachment.candidate, attachment.reference)
          if value.startswith(("https://", "http://"))),
         None,
