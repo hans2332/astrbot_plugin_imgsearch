@@ -34,6 +34,14 @@ class SearchHit:
     verified_source: bool = False  # 客户端确认链接指向可作为结论的来源
     match_level: str = "unverified"
     match_basis: str = ""
+    image_url: str | None = None
+    hash_similarity: float | None = None
+    confirmed: bool = False
+    preview_bytes: bytes | None = None
+
+
+def is_confirmed(hit: SearchHit) -> bool:
+    return bool(hit.confirmed or hit.verified_source)
 
 
 class EngineFailure(Enum):
@@ -175,6 +183,9 @@ async def search_engines(
     image_host_key: str = "",
     search_id: str = "",
     soft_deadline: float | None = None,
+    verify_threshold: float | None = None,
+    query_hash: int | None = None,
+    image_fetcher: object | None = None,
 ) -> list[EngineResult]:
     search_id = search_id or uuid4().hex[:12]
     started = monotonic()
@@ -267,6 +278,18 @@ async def search_engines(
         )
         return result
 
+    effective_hash = query_hash
+    fetcher = image_fetcher
+    verify_fn = None
+    if verify_threshold is not None:
+        from .images import compute_dhash
+        from .verify import ImageFetcher, verify_hit as verify_fn
+
+        if effective_hash is None and image.content:
+            effective_hash = await compute_dhash(image.content)
+        if fetcher is None:
+            fetcher = ImageFetcher(proxy=proxy)
+
     async def run(engine: Engine) -> EngineResult:
         started = monotonic()
         attempts = 1
@@ -286,7 +309,20 @@ async def search_engines(
             search_id, engine.id, "failed" if result.error else "ok", attempts,
             (monotonic() - started) * 1000, len(result.hits),
         )
+        if result.hits and verify_threshold is not None and fetcher is not None and verify_fn is not None:
+            top = await verify_fn(
+                result.hits[0],
+                query_hash=effective_hash,
+                threshold=verify_threshold,
+                fetcher=fetcher,
+                search_id=search_id,
+                engine_id=engine.id,
+            )
+            result = EngineResult(engine, (top, *result.hits[1:]))
         return result
+
+    def _has_confirmed(result: EngineResult) -> bool:
+        return any(is_confirmed(hit) for hit in result.hits)
 
     if soft_deadline is None:
         return await asyncio.gather(*(run(engine) for engine in engines))
@@ -295,22 +331,32 @@ async def search_engines(
     tasks = [asyncio.create_task(run(engine)) for engine in engines]
     pending = set(tasks)
     try:
-        for until in (deadline, deadline + 5):
-            while pending and (remaining := until - monotonic()) > 0:
+        while pending and (remaining := deadline - monotonic()) > 0:
+            _, pending = await asyncio.wait(
+                pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
+            )
+        if pending and not any(task.done() and _has_confirmed(task.result()) for task in tasks):
+            while pending:
                 completed, pending = await asyncio.wait(
-                    pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
+                    pending, return_when=asyncio.FIRST_COMPLETED,
                 )
-                if until > deadline and any(task.result().hits for task in completed):
+                if any(_has_confirmed(task.result()) for task in completed):
                     break
-            if not pending or any(task.done() and task.result().hits for task in tasks):
-                break
         results = []
+        late_count = 0
         for engine, task in zip(engines, tasks):
             if task.done():
                 results.append(task.result())
             else:
+                late_count += 1
                 logger.info("搜图 %s engine=%s final=late", search_id, engine.id)
                 results.append(EngineResult(engine, unfinished=True))
+        any_confirmed = any(_has_confirmed(result) for result in results)
+        mode = "confirmed_early" if (late_count > 0 and any_confirmed) else "all_completed"
+        logger.info(
+            "搜图 %s stage=deliver mode=%s confirmed=%s completed=%d late=%d",
+            search_id, mode, "true" if any_confirmed else "false", len(engines) - late_count, late_count,
+        )
         return results
     finally:
         for task in tasks:

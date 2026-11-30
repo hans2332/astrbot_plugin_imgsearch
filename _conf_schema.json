@@ -46,6 +46,11 @@
     "type": "float",
     "default": 0.9
   },
+  "candidate_verify_threshold": {
+    "description": "候选图与原图同图核验 dHash 相似度阈值（0 至 1，默认 0.90）",
+    "type": "float",
+    "default": 0.9
+  },
   "image_context_enabled": {
     "description": "启用会话图片上下文（记住本会话最近的图片，未带图搜图时回退使用最近一张）",
     "type": "bool",

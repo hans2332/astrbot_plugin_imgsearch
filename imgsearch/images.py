@@ -165,6 +165,18 @@ def _inspect(content: bytes) -> tuple[int, str, str]:
     return fingerprint, media_type, image_format.lower()
 
 
+def dhash_similarity(reference: int, candidate: int) -> float:
+    return 1 - (reference ^ candidate).bit_count() / 64
+
+
+async def compute_dhash(content: bytes) -> int | None:
+    try:
+        fingerprint, _, _ = await asyncio.to_thread(_inspect, content)
+        return fingerprint
+    except (OSError, ValueError, PillowImage.DecompressionBombError):
+        return None
+
+
 async def inspect_image(content: bytes, label: str) -> tuple[SearchImage, int]:
     try:
         fingerprint, media_type, extension = await asyncio.to_thread(_inspect, content)

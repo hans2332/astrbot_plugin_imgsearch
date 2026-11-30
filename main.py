@@ -33,6 +33,7 @@ from .imgsearch.images import (
     verified_image,
 )
 from .imgsearch.sessions import PendingImage, PendingSessions, SessionKey
+from .imgsearch.verify import ImageFetcher
 from .imgsearch.webui.server import WebUI
 
 TOOL_NAME = "multi_engine_image_search"
@@ -187,6 +188,8 @@ class ImgSearchPlugin(Star):
             log_stage(search_id, "ack_send", started, "failed")
         else:
             log_stage(search_id, "ack_send", started)
+        proxy = self.config.get("proxy", "").strip() or None
+        fetcher = ImageFetcher(proxy=proxy)
         try:
             async with asyncio.timeout(None if prep_deadline is None else max(0, prep_deadline - monotonic())):
                 waiting = monotonic()
@@ -211,7 +214,7 @@ class ImgSearchPlugin(Star):
             results = await search_engines(
                 engines,
                 image,
-                proxy=self.config.get("proxy", "").strip() or None,
+                proxy=proxy,
                 timeout=self._number("engine_timeout_seconds", 25, 0.001),
                 credentials=self.config.get("credentials", {}),
                 engine_options={
@@ -222,8 +225,13 @@ class ImgSearchPlugin(Star):
                 image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
                 search_id=search_id,
                 soft_deadline=soft_deadline,
+                verify_threshold=self._number("candidate_verify_threshold", 0.90, 0, 1),
+                query_hash=fingerprint,
+                image_fetcher=fetcher,
             )
-        await send_results(event, results, fetch_image=self._fetch_thumbnail, search_id=search_id)
+        await send_results(
+            event, results, fetch_image=self._fetch_thumbnail, image_fetcher=fetcher, search_id=search_id,
+        )
         log_stage(search_id, "total", started)
 
     async def _fetch_thumbnail(self, url: str) -> bytes | None:
