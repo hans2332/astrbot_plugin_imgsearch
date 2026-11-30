@@ -127,6 +127,5 @@ async def send_results(
             finally:
                 log_stage(search_id, "forward_send" if with_images else "text_forward_send", started, outcome)
     started = monotonic()
-    for line in result_lines(results):
-        await event.send(MessageChain([Plain(line)]))
+    await event.send(MessageChain([Plain("\n\n".join(result_lines(results)))]))
     log_stage(search_id, "text_send", started)
