@@ -46,6 +46,11 @@
     "type": "float",
     "default": 0.9
   },
+  "candidate_verify_threshold": {
+    "description": "候选图与原图同图核验 dHash 相似度阈值（0 至 1，默认 0.90）",
+    "type": "float",
+    "default": 0.9
+  },
   "image_context_enabled": {
     "description": "启用会话图片上下文（记住本会话最近的图片，未带图搜图时回退使用最近一张）",
     "type": "bool",
@@ -65,6 +70,11 @@
     "description": "最多保留图片上下文的会话数（超出时淘汰最久未用的会话）",
     "type": "int",
     "default": 200
+  },
+  "direct_trigger_dedup_seconds": {
+    "description": "插件确定性触发搜图后的去重窗口（秒，窗口内模型重复调用同一张图直接返回已发送提示）",
+    "type": "int",
+    "default": 60
   },
   "tracemoe_cut_borders": {
     "description": "TraceMoe 搜索前裁去截图黑边（cutBorders）",

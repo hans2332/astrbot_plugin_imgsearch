@@ -28,7 +28,13 @@ def plugin(runtime, monkeypatch):
     for key, value in settings.items():
         monkeypatch.setitem(instance.config, key, value)
     engine_module = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.engines")
+    main_module = importlib.import_module(MODULE)
+    verify_module = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.verify")
     monkeypatch.setattr(instance, "engines", engine_module.EngineRegistry())
+    monkeypatch.setattr(
+        main_module, "ImageFetcher",
+        lambda proxy=None: verify_module.ImageFetcher(proxy=proxy, fetch_fn=AsyncMock(return_value=None)),
+    )
     yield instance
     asyncio.run(instance.terminate())
 
@@ -231,7 +237,7 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
         assert node_texts(a_choice) == [
             "来源：来源 A\nhttps://alpha.invalid/a",
-            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：未核验\nhttps://alpha.invalid/b\n匹配：未核验",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：画面匹配\n图片获取失败\nhttps://alpha.invalid/b\n匹配：疑似",
         ]
 
         private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
@@ -278,8 +284,8 @@ def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
         assert nodes[0]["data"]["content"][0]["data"]["text"] == "来源：最高\nhttps://top.invalid"
         content = nodes[1]["data"]["content"]
         assert content[0]["data"]["text"] == (
-            "引擎甲\n最高\nhttps://top.invalid\n相似度：99.0%\n匹配：未核验"
-            "\nhttps://mid.invalid\n匹配：未核验\nhttps://low.invalid\n匹配：未核验"
+            "引擎甲\n最高\nhttps://top.invalid\n相似度：99.0%\n匹配：画面匹配"
+            "\nhttps://mid.invalid\n匹配：疑似\nhttps://low.invalid\n匹配：疑似"
         )
         assert content[1]["type"] == "image"
         assert content[1]["data"]["file"].startswith("base64://")
@@ -287,6 +293,7 @@ def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
         assert nodes[2]["data"]["content"][0]["data"]["text"] == "引擎乙\n失败：搜索超时"
         assert len(nodes[3]["data"]["content"]) == 1
         assert nodes[3]["data"]["content"][0]["data"]["text"].startswith("引擎丙\n图拉不到")
+        assert "图片获取失败" in nodes[3]["data"]["content"][0]["data"]["text"]
 
     asyncio.run(scenario())
 
@@ -541,8 +548,8 @@ def test_concurrency_timeout_and_safe_logging(
             plugin.engines.register(engine)
         event = adapters("查找出处", Image.fromBytes(sample()))
         assert [result async for result in tool.handler(event)] == [None]
-        summary = "来源：来源\nhttps://fast.invalid" if hit else "没搜到"
-        fast_node = "fast\n来源\nhttps://fast.invalid\n相似度：未提供\n匹配：未核验" if hit else "fast\n无匹配"
+        summary = "来源：来源\nhttps://fast.invalid" if hit else "已查完全部引擎，没有找到这张图"
+        fast_node = "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：画面匹配\n图片获取失败" if hit else "fast\n无匹配"
         assert node_texts(event) == [
             summary, "slow\n失败：搜索超时", fast_node, "error\n失败：搜索失败（RuntimeError）",
         ]
@@ -591,9 +598,12 @@ def test_non_qq_text_fallback_merges_multiple_engines_into_one_message(adapters,
         text_event = adapters("搜图", onebot=False)
         await delivery.send_results(text_event, results)
         assert len(text_event.sent) == 1
-        assert text_event.sent[0] == "\n\n".join(delivery.result_lines(results))
+        assert text_event.sent[0] == "\n\n".join(
+            delivery.result_lines(results, image_failed=[True, False, False])
+        )
         assert "来源：图甲" in text_event.sent[0]
         assert "引擎甲" in text_event.sent[0]
+        assert "图片获取失败" in text_event.sent[0]
         assert "引擎乙\n失败：搜索超时" in text_event.sent[0]
         assert "引擎丙\n本轮未完成（达到搜索截止时间）" in text_event.sent[0]
 
@@ -730,5 +740,250 @@ def test_soft_deadline_starts_after_image_preparation(plugin, adapters, runtime,
         assert any("Fast 候选" in text for text in texts)
         assert any("Medium 候选" in text for text in texts)
         assert not any("未完成" in text for text in texts)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_file_image_cached_on_observe_and_used_by_tool_after_url_expires(
+    plugin, adapters, runtime, fake_engines, monkeypatch
+):
+    from astrbot.api.message_components import File
+
+    _, tool = runtime
+    _, calls = fake_engines
+    images_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.images")
+    orig_client = httpx.AsyncClient
+    data = sample()
+    downloads = []
+    expired = {"flag": False}
+
+    def handler(request):
+        downloads.append(str(request.url))
+        if expired["flag"]:
+            return httpx.Response(404)
+        return httpx.Response(200, content=data, headers={"Content-Type": "image/png"})
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        images_mod.httpx, "AsyncClient",
+        lambda **kwargs: orig_client(transport=transport, **kwargs),
+    )
+
+    async def scenario():
+        posted = adapters("", File(name="illust.PNG", url="https://qq-file.invalid/temp/1"))
+        await plugin.observe_image_context(posted)
+        assert len(downloads) == 1
+        cached = plugin._context_latest(posted)
+        assert cached is not None and cached.from_file and cached.content == data
+
+        expired["flag"] = True
+        ask = adapters("这个出自哪里")
+        assert [result async for result in tool.handler(ask)] == [None]
+        assert len(downloads) == 1
+        assert calls == [("alpha", data), ("beta", data)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("ext", [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".PNG"])
+def test_find_attachment_recognizes_image_file_extensions_and_reply(ext, adapters, runtime, tmp_path):
+    from astrbot.api.message_components import File, Reply
+
+    images_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.images")
+    local = tmp_path / f"sample{ext}"
+    local.write_bytes(sample())
+
+    direct = adapters("", File(name=f"photo{ext}", file=str(local)))
+    att = images_mod.find_attachment(direct)
+    assert att is not None and att.from_file and att.candidate == str(local)
+
+    replied = adapters("搜图", Reply(id=99, chain=[File(name=f"reply{ext}", url=f"https://qq.invalid/f{ext}")]))
+    att2 = images_mod.find_attachment(replied)
+    assert att2 is not None and att2.from_file and att2.reference == f"https://qq.invalid/f{ext}"
+
+
+@pytest.mark.parametrize("filename", ["report.pdf", "notes.txt", "archive.zip", "clip.mp4", "README"])
+def test_non_image_file_is_silently_ignored(filename, plugin, adapters, runtime, monkeypatch):
+    from astrbot.api.message_components import File
+
+    images_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.images")
+    orig_client = httpx.AsyncClient
+    downloads = []
+
+    def handler(request):
+        downloads.append(str(request.url))
+        return httpx.Response(200, content=b"not an image")
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        images_mod.httpx, "AsyncClient",
+        lambda **kwargs: orig_client(transport=transport, **kwargs),
+    )
+
+    async def scenario():
+        event = adapters("", File(name=filename, url=f"https://qq-file.invalid/{filename}"))
+        assert images_mod.find_attachment(event) is None
+        await plugin.observe_image_context(event)
+        assert plugin._context_latest(event) is None
+        assert not downloads
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("mode", ["http_error", "bad_bytes", "too_large"])
+def test_file_image_download_or_decode_failure_degrades_to_no_image(
+    mode, plugin, adapters, runtime, fake_engines, monkeypatch
+):
+    from astrbot.api.message_components import File
+
+    _, tool = runtime
+    _, calls = fake_engines
+    images_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.images")
+    orig_client = httpx.AsyncClient
+
+    def handler(request):
+        if mode == "http_error":
+            return httpx.Response(502)
+        if mode == "bad_bytes":
+            return httpx.Response(200, content=b"not-a-valid-image")
+        return httpx.Response(200, content=b"x" * 2048)
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        images_mod.httpx, "AsyncClient",
+        lambda **kwargs: orig_client(transport=transport, **kwargs),
+    )
+    if mode == "too_large":
+        monkeypatch.setattr(images_mod, "MAX_IMAGE_BYTES", 1024)
+
+    async def scenario():
+        event = adapters("这张图出自哪里", File(name="broken.jpg", url="https://qq-file.invalid/broken.jpg"))
+        await plugin.observe_image_context(event)
+        assert plugin._context_latest(event) is None
+        assert [result async for result in tool.handler(event)] == [
+            "请发送图片，或引用一条图片消息。"
+        ]
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_direct_trigger_split_turn_and_dedup_window(
+    plugin, adapters, runtime, fake_engines, caplog
+):
+    from astrbot.api.message_components import Image
+
+    _, tool = runtime
+    _, calls = fake_engines
+    data = sample()
+
+    async def scenario():
+        posted = adapters("", Image.fromBytes(data))
+        await plugin.observe_image_context(posted)
+
+        ask = adapters("这张图出自哪里")
+        assert plugin.accepts(ask)
+        await plugin.on_image_search_message(ask)
+        assert ask.is_stopped()
+        assert node_texts(ask)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert calls == [("alpha", data), ("beta", data)]
+
+        # 去重窗口内模型又对同一张图调工具时应直接短路，不重复搜图
+        dup = adapters("帮我再查一下出处")
+        assert [result async for result in tool.handler(dup)] == [
+            "该图已由插件直接发送搜索结果，无需重复搜索。"
+        ]
+        assert len(calls) == 2
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    assert "stage=direct_trigger source=context" in caplog.text
+
+
+def test_direct_trigger_same_message_with_image(
+    plugin, adapters, fake_engines, caplog
+):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+    data = sample()
+
+    async def scenario():
+        msg = adapters("这图谁画的", Image.fromBytes(data))
+        assert plugin.accepts(msg)
+        await plugin.on_image_search_message(msg)
+        assert msg.is_stopped()
+        assert node_texts(msg)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert calls == [("alpha", data), ("beta", data)]
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    assert "stage=direct_trigger source=attachment" in caplog.text
+
+
+def test_direct_trigger_ignores_non_intent_and_no_image(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+
+    async def scenario():
+        # 有图但无出处意图：不触发
+        chat_with_img = adapters("这张图好好看", Image.fromBytes(sample()))
+        await plugin.observe_image_context(chat_with_img)
+        assert not plugin.accepts(chat_with_img)
+        assert not plugin.accepts(adapters("今天天气真好"))
+
+        # 有意图但既无图也无上下文（新发送者）：不触发
+        no_img_intent = adapters("这张图出自哪里", sender="202")
+        assert not plugin.accepts(no_img_intent)
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_direct_trigger_isolates_by_sender(plugin, adapters, fake_engines):
+    from astrbot.api.message_components import Image
+
+    _, calls = fake_engines
+
+    async def scenario():
+        other_posted = adapters("", Image.fromBytes(sample()), sender="101")
+        await plugin.observe_image_context(other_posted)
+        # 另一名群成员发问出处，不得串用 101 的图片
+        me_ask = adapters("这张图出自哪里", sender="100")
+        assert not plugin.accepts(me_ask)
+        assert not calls
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_direct_trigger_works_with_file_image_in_context(
+    plugin, adapters, fake_engines, monkeypatch
+):
+    from astrbot.api.message_components import File
+
+    _, calls = fake_engines
+    images_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.images")
+    orig_client = httpx.AsyncClient
+    data = sample()
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=data, headers={"Content-Type": "image/png"})
+    )
+    monkeypatch.setattr(
+        images_mod.httpx, "AsyncClient",
+        lambda **kwargs: orig_client(transport=transport, **kwargs),
+    )
+
+    async def scenario():
+        file_msg = adapters("", File(name="art.webp", url="https://qq-file.invalid/art.webp"))
+        await plugin.observe_image_context(file_msg)
+        ask = adapters("求原图画师")
+        assert plugin.accepts(ask)
+        await plugin.on_image_search_message(ask)
+        assert ask.is_stopped()
+        assert node_texts(ask)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert calls == [("alpha", data), ("beta", data)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))

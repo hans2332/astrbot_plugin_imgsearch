@@ -325,12 +325,16 @@ def test_deadline_delivers_candidates_and_reaps_late_engine(runtime):
         slow = StubEngine("slow", url_capable=False)
         cancelled = asyncio.Event()
 
+        async def fast_search(*args):
+            return [module.SearchHit("确认候选", "https://result.example", verified_source=True)]
+
         async def slow_search(*args):
             try:
                 await asyncio.Future()
             finally:
                 cancelled.set()
 
+        fast.search = fast_search
         slow.search = slow_search
         results = await module.search_engines(
             [slow, fast], module.SearchImage(IMAGE, "image/png", "fixture.png"),
@@ -350,7 +354,7 @@ def test_grace_returns_as_soon_as_candidate_arrives(runtime):
 
         async def grace_search(*args):
             await asyncio.sleep(0.2)
-            return [module.SearchHit("候选", "https://result.example")]
+            return [module.SearchHit("确认候选", "https://result.example", verified_source=True)]
 
         fast.search = grace_search
         results = await module.search_engines(
