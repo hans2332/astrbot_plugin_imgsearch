@@ -304,7 +304,9 @@ def test_saucenao_danbooru_pximg_source_restores_pixiv_and_hides_bare_url_title(
     ("https://example.com/img.PNG?size=large", True),
     ("https://example.com/anim.avif#v1", True),
     ("https://i.pximg.net/img-original/img/2021/09/27/18/24/30/93058774_p0", True),
+    ("https://images-ng.pixai.art/images/stillThumb/57a4ee1a-a48f-49e1-9fb8-62a05b0df543", True),
     ("https://www.pixiv.net/artworks/93058774", False),
+    ("https://www.pixai.art/artwork/123", False),
     ("https://danbooru.donmai.us/posts/4800001?q=image.jpg", False),
 ])
 def test_is_image_file_url_predicate(runtime, url, expected):
