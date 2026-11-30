@@ -173,7 +173,7 @@ async def search_engines(
     image_host: bool = False,
     image_host_key: str = "",
     search_id: str = "",
-    deadline: float | None = None,
+    soft_deadline: float | None = None,
 ) -> list[EngineResult]:
     search_id = search_id or uuid4().hex[:12]
     started = monotonic()
@@ -187,7 +187,7 @@ async def search_engines(
     ):
         # QQ 等来源的签名链接可能只对机器人可读，各引擎共用一次上传得到的直链。
         try:
-            upload_budget = timeout if deadline is None else min(timeout, max(0, deadline + 5 - monotonic()))
+            upload_budget = timeout if soft_deadline is None else min(timeout, soft_deadline + 5)
             async with asyncio.timeout(upload_budget):
                 async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
                     hosted_url = await upload_imgbb(image.content, client, key)
@@ -287,13 +287,10 @@ async def search_engines(
         )
         return result
 
-    if deadline is None:
+    if soft_deadline is None:
         return await asyncio.gather(*(run(engine) for engine in engines))
 
-    if monotonic() >= deadline + 5:
-        for engine in engines:
-            logger.info("搜图 %s engine=%s final=late", search_id, engine.id)
-        return [EngineResult(engine, unfinished=True) for engine in engines]
+    deadline = monotonic() + soft_deadline
     tasks = [asyncio.create_task(run(engine)) for engine in engines]
     pending = set(tasks)
     try:

@@ -665,3 +665,43 @@ def test_engine_proxy_and_credentials(proxy, plugin, fake_engines, monkeypatch):
     ))
     assert captured == [{"proxy": proxy, "timeout": None, "trust_env": False}]
     assert result[0].error is None and result[0].hits == ()
+
+
+def test_soft_deadline_starts_after_image_preparation(plugin, adapters, runtime, monkeypatch):
+    from astrbot.api.message_components import Image
+
+    plugin_main = importlib.import_module(plugin.__class__.__module__)
+    engines_mod = importlib.import_module(f"{plugin.__class__.__module__.rsplit('.', 1)[0]}.imgsearch.engines")
+    original_verified = plugin_main.verified_image
+
+    async def slow_verified(*args, **kwargs):
+        await asyncio.sleep(0.25)
+        return await original_verified(*args, **kwargs)
+
+    monkeypatch.setattr(plugin_main, "verified_image", slow_verified)
+    monkeypatch.setitem(plugin.config, "search_soft_deadline_seconds", 0.25)
+
+    class DelayedEngine:
+        def __init__(self, eid, name, delay):
+            self.id = eid
+            self.name = name
+            self.delay = delay
+
+        async def search(self, image, client, credentials, options=None):
+            await asyncio.sleep(self.delay)
+            return [engines_mod.SearchHit(f"{self.name} 候选", f"https://{self.id}.example")]
+
+    async def scenario():
+        event = adapters("搜图", Image.fromBytes(sample()))
+        attachment = plugin_main.find_attachment(event)
+        await plugin._search(
+            event,
+            attachment,
+            [DelayedEngine("fast", "Fast", 0.01), DelayedEngine("medium", "Medium", 0.12)],
+        )
+        texts = node_texts(event)
+        assert any("Fast 候选" in text for text in texts)
+        assert any("Medium 候选" in text for text in texts)
+        assert not any("未完成" in text for text in texts)
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))

@@ -158,7 +158,8 @@ class ImgSearchPlugin(Star):
         search_id = search_id or uuid4().hex[:12]
         started = monotonic()
         seconds = self._number("search_soft_deadline_seconds", 20, 0)
-        deadline = started + seconds if seconds else None
+        soft_deadline = seconds or None
+        prep_deadline = started + seconds + 5 if soft_deadline is not None else None
         timestamp = getattr(event.message_obj, "timestamp", None)
         if isinstance(timestamp, (int, float)) and 0 < timestamp <= time():
             logger.info("搜图 %s stage=handoff elapsed_ms=%.0f", search_id, (time() - timestamp) * 1000)
@@ -171,7 +172,7 @@ class ImgSearchPlugin(Star):
         else:
             log_stage(search_id, "ack_send", started)
         try:
-            async with asyncio.timeout(None if deadline is None else max(0, deadline + 5 - monotonic())):
+            async with asyncio.timeout(None if prep_deadline is None else max(0, prep_deadline - monotonic())):
                 waiting = monotonic()
                 if reference:
                     try:
@@ -204,7 +205,7 @@ class ImgSearchPlugin(Star):
                 image_host=bool(self.config.get("image_host_enabled", True)),
                 image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
                 search_id=search_id,
-                deadline=deadline,
+                soft_deadline=soft_deadline,
             )
         await send_results(event, results, fetch_image=self._fetch_thumbnail, search_id=search_id)
         log_stage(search_id, "total", started)

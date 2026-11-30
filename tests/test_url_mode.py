@@ -334,7 +334,7 @@ def test_deadline_delivers_candidates_and_reaps_late_engine(runtime):
         slow.search = slow_search
         results = await module.search_engines(
             [slow, fast], module.SearchImage(IMAGE, "image/png", "fixture.png"),
-            proxy=None, timeout=5, credentials={}, deadline=module.monotonic() + 0.2,
+            proxy=None, timeout=5, credentials={}, soft_deadline=0.2,
         )
         assert results[0].unfinished and results[1].hits and cancelled.is_set()
 
@@ -355,9 +355,38 @@ def test_grace_returns_as_soon_as_candidate_arrives(runtime):
         fast.search = grace_search
         results = await module.search_engines(
             [fast, slow], module.SearchImage(IMAGE, "image/png", "fixture.png"),
-            proxy=None, timeout=10, credentials={}, deadline=module.monotonic() + 0.05,
+            proxy=None, timeout=10, credentials={}, soft_deadline=0.05,
         )
         assert results[0].hits and results[1].unfinished
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+def test_soft_deadline_starts_after_imgbb_upload(runtime, monkeypatch):
+    module = importlib.import_module(MODULE)
+
+    async def slow_upload(content, client, api_key):
+        await asyncio.sleep(0.25)
+        return "https://i.ibb.co/fixture/sample.png"
+
+    monkeypatch.setattr(module, "upload_imgbb", slow_upload)
+
+    async def scenario():
+        fast = StubEngine("fast", url_capable=True)
+        medium = StubEngine("medium", url_capable=True)
+
+        async def medium_search(*args):
+            await asyncio.sleep(0.15)
+            return [module.SearchHit("慢引擎候选", "https://medium.example")]
+
+        medium.search = medium_search
+        results = await module.search_engines(
+            [fast, medium], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+            proxy=None, timeout=5, credentials={}, image_host=True, image_host_key="fixture-key",
+            soft_deadline=0.25,
+        )
+        assert results[0].hits and not results[0].unfinished
+        assert results[1].hits and not results[1].unfinished
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=2))
 
