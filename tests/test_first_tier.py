@@ -235,3 +235,65 @@ def test_tracemoe_cut_borders_option(runtime, monkeypatch):
     ))
     assert seen == [{"anilistInfo": ""}, {"anilistInfo": "", "cutBorders": ""}]
     assert plain.error is None and cut.error is None and cut.hits
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    (
+        "https://i.pximg.net/img-original/img/2021/09/27/18/24/30/93058774_p0.jpg",
+        "https://www.pixiv.net/artworks/93058774",
+    ),
+    (
+        "https://i.pximg.net/img-master/img/2021/09/27/18/24/30/93058774_p3_master1200.png",
+        "https://www.pixiv.net/artworks/93058774",
+    ),
+    (
+        "https://i.pximg.net/user-profile/img/2021/09/27/18/24/30/93058774.jpg",
+        "",
+    ),
+])
+def test_saucenao_pximg_artwork_url(runtime, raw, expected):
+    saucenao_mod = importlib.import_module("data.plugins.astrbot_plugin_imgsearch.imgsearch.clients.saucenao")
+    assert saucenao_mod._pximg_artwork_url(raw) == expected
+
+
+def test_saucenao_danbooru_pximg_source_restores_pixiv_and_hides_bare_url_title(runtime, monkeypatch):
+    instance, _ = runtime
+    engine = instance.engines.get("saucenao")
+    module = importlib.import_module(MODULE)
+
+    def handler(_request):
+        return httpx.Response(200, json={
+            "header": {"status": 0, "minimum_similarity": 50},
+            "results": [
+                {
+                    "header": {
+                        "similarity": "94.50",
+                        "index_name": "Index #9: Danbooru",
+                        "thumbnail": "https://saucenao.com/thumb.jpg",
+                    },
+                    "data": {
+                        "ext_urls": ["https://danbooru.donmai.us/posts/4800001"],
+                        "source": "https://i.pximg.net/img-original/img/2021/09/27/18/24/30/93058774_p0.jpg",
+                        "material": "https://x.com/example/status/123",
+                        "creator": "画师A",
+                    },
+                }
+            ],
+        })
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **options: client_class(
+        transport=httpx.MockTransport(handler), **options
+    ))
+
+    result, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "fixture.png"),
+        proxy=None, timeout=1, credentials={"saucenao": {"api_key": "fixture"}},
+    ))
+    assert result.error is None
+    hit = result.hits[0]
+    assert hit.url == "https://www.pixiv.net/artworks/93058774"
+    assert not hit.title.startswith("http")
+    assert hit.title == "Index #9: Danbooru"
+    assert hit.work == ""
+    assert hit.verified_source is False

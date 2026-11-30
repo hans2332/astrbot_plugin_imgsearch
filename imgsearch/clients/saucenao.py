@@ -79,13 +79,17 @@ class SauceNAO:
             if minimum_score is not None and score < minimum_score:
                 continue
             links = [url for value in array(data.get("ext_urls", [])) if (url := web_url(value))]
+            source_raw = data.get("source")
             title = next(
                 (text for field in ("title", "eng_name", "jp_name", "source", "material")
-                 if (text := clean_text(data.get(field)))),
+                 if (text := clean_text(data.get(field))) and not web_url(text)),
                 "",
             )
+            pximg_artwork = _pximg_artwork_url(source_raw) or next(
+                (art for item in links if (art := _pximg_artwork_url(item))), "",
+            )
             pixiv_link = next((link for url in links if (link := _pixiv_work(url, data.get("pixiv_id")))), "")
-            url = pixiv_link or next(iter(links), "") or web_url(data.get("source"))
+            url = pximg_artwork or pixiv_link or next(iter(links), "") or web_url(source_raw)
             if not url:
                 # 有的索引只提供作品名。网站入口可供复核，不能作为原图出处。
                 url = "https://saucenao.com/"
@@ -96,7 +100,7 @@ class SauceNAO:
             )
             work = next(
                 (text for field in ("title", "material", "eng_name", "jp_name")
-                 if (text := clean_text(data.get(field)))),
+                 if (text := clean_text(data.get(field))) and not web_url(text)),
                 "",
             )
             character = clean_text(data.get("characters"))
@@ -113,6 +117,25 @@ class SauceNAO:
                 character=character,
             ))
         return hits
+
+
+_PXIMG_PATH_RE = re.compile(
+    r"^/img-(?:original|master)/.*/([1-9][0-9]*)_p\d+(?:_[^/]+)?\.(?:jpg|jpeg|png|gif)$",
+    re.IGNORECASE,
+)
+
+
+def _pximg_artwork_url(value: object) -> str:
+    url = web_url(value)
+    if not url:
+        return ""
+    parts = urlsplit(url)
+    if parts.hostname != "i.pximg.net":
+        return ""
+    match = _PXIMG_PATH_RE.fullmatch(parts.path)
+    if not match:
+        return ""
+    return f"https://www.pixiv.net/artworks/{match[1]}"
 
 
 def _pixiv_work(url: str, pixiv_id: object) -> str:
