@@ -35,13 +35,19 @@ class SearchHit:
     match_level: str = "unverified"
     match_basis: str = ""
     image_url: str | None = None
-    hash_similarity: float | None = None
+    verify_score: float | None = None
+    verify_status: str = ""  # confirmed / gray / no / unverifiable / ""
+    verify_backend: str = ""
+    verify_tier: str = ""  # full / multi / none / ""
     confirmed: bool = False
     preview_bytes: bytes | None = None
+    work: str = ""
+    author: str = ""
+    character: str = ""
 
 
 def is_confirmed(hit: SearchHit) -> bool:
-    return bool(hit.confirmed or hit.verified_source)
+    return bool(hit.confirmed or hit.verified_source or hit.verify_status == "confirmed")
 
 
 class EngineFailure(Enum):
@@ -183,9 +189,7 @@ async def search_engines(
     image_host_key: str = "",
     search_id: str = "",
     soft_deadline: float | None = None,
-    verify_threshold: float | None = None,
-    query_hash: int | None = None,
-    image_fetcher: object | None = None,
+    verifier: object | None = None,
 ) -> list[EngineResult]:
     search_id = search_id or uuid4().hex[:12]
     started = monotonic()
@@ -248,22 +252,21 @@ async def search_engines(
             last_response = response
 
         try:
-            async with asyncio.timeout(timeout):
-                # 独立客户端隔离各引擎的 Cookie 和连接状态。
-                async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
-                    client.event_hooks["request"].append(begin_request)
-                    client.event_hooks["response"].append(remember_response)
-                    options = engine_options.get(engine.id) if engine_options else None
-                    hits = await engine.search(target, client, credentials.get(engine.id, {}), options)
-                    raw_count = len(hits)
-                    ordered = sorted(
-                        hits, key=lambda hit: hit.similarity if hit.similarity is not None else -1,
-                        reverse=True,
-                    )
-                    unique_hits = {}
-                    for hit in ordered:
-                        unique_hits.setdefault((hit.url, hit.title), hit)
-                    result = EngineResult(engine, tuple(unique_hits.values())[:10])
+            # 独立客户端隔离各引擎的 Cookie 和连接状态；总超时预算由外层 run(engine) 统一控制。
+            async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
+                client.event_hooks["request"].append(begin_request)
+                client.event_hooks["response"].append(remember_response)
+                options = engine_options.get(engine.id) if engine_options else None
+                hits = await engine.search(target, client, credentials.get(engine.id, {}), options)
+                raw_count = len(hits)
+                ordered = sorted(
+                    hits, key=lambda hit: hit.similarity if hit.similarity is not None else -1,
+                    reverse=True,
+                )
+                unique_hits = {}
+                for hit in ordered:
+                    unique_hits.setdefault((hit.url, hit.title), hit)
+                result = EngineResult(engine, tuple(unique_hits.values())[:10])
         except Exception as exc:
             reason = _failure_reason(exc)
             logger.warning(
@@ -278,47 +281,36 @@ async def search_engines(
         )
         return result
 
-    effective_hash = query_hash
-    fetcher = image_fetcher
-    verify_fn = None
-    if verify_threshold is not None:
-        from .images import compute_dhash
-        from .verify import ImageFetcher, verify_hit as verify_fn
-
-        if effective_hash is None and image.content:
-            effective_hash = await compute_dhash(image.content)
-        if fetcher is None:
-            fetcher = ImageFetcher(proxy=proxy)
-
     async def run(engine: Engine) -> EngineResult:
         started = monotonic()
         attempts = 1
-        result = await attempt(engine, effective, attempts)
-        if (
-            result.error is not None
-            and result.error != _TIMEOUT_REASON
-            and getattr(engine, "supports_url_search", False)
-            and not getattr(engine, "requires_image_url", False)
-            and _is_public_url(effective.image_url)
-        ):
-            # 引擎没能使用链接（例如抓取失败）时回退到文件直传，即原有行为。
-            attempts += 1
-            result = await attempt(engine, replace(image, image_url=None), attempts)
+        try:
+            async with asyncio.timeout(timeout):
+                result = await attempt(engine, effective, attempts)
+                if (
+                    result.error is not None
+                    and result.error != _TIMEOUT_REASON
+                    and getattr(engine, "supports_url_search", False)
+                    and not getattr(engine, "requires_image_url", False)
+                    and _is_public_url(effective.image_url)
+                ):
+                    # 引擎没能使用链接（例如抓取失败）时回退到文件直传，总预算不重置。
+                    attempts += 1
+                    result = await attempt(engine, replace(image, image_url=None), attempts)
+        except TimeoutError:
+            logger.warning(
+                "搜图 %s engine=%s attempts=%d elapsed_ms=%.0f hits=0 reason=%s detail=TimeoutError: budget_exceeded",
+                search_id, engine.id, attempts, (monotonic() - started) * 1000, _TIMEOUT_REASON,
+            )
+            result = EngineResult(engine, error=_TIMEOUT_REASON)
         logger.info(
             "搜图 %s engine=%s final=%s attempts=%d elapsed_ms=%.0f hits=%d",
             search_id, engine.id, "failed" if result.error else "ok", attempts,
             (monotonic() - started) * 1000, len(result.hits),
         )
-        if result.hits and verify_threshold is not None and fetcher is not None and verify_fn is not None:
-            top = await verify_fn(
-                result.hits[0],
-                query_hash=effective_hash,
-                threshold=verify_threshold,
-                fetcher=fetcher,
-                search_id=search_id,
-                engine_id=engine.id,
-            )
-            result = EngineResult(engine, (top, *result.hits[1:]))
+        if result.hits and verifier is not None:
+            verified_hits = await verifier.verify_hits(engine.id, result.hits, search_id=search_id)
+            result = EngineResult(engine, tuple(verified_hits))
         return result
 
     def _has_confirmed(result: EngineResult) -> bool:

@@ -89,6 +89,17 @@ class SauceNAO:
             if not url:
                 # 有的索引只提供作品名。网站入口可供复核，不能作为原图出处。
                 url = "https://saucenao.com/"
+            author = next(
+                (text for field in ("member_name", "author_name", "creator", "author")
+                 if (text := clean_text(data.get(field)))),
+                "",
+            )
+            work = next(
+                (text for field in ("title", "material", "eng_name", "jp_name")
+                 if (text := clean_text(data.get(field)))),
+                "",
+            )
+            character = clean_text(data.get("characters"))
             hits.append(SearchHit(
                 title or clean_text(match.get("index_name")) or self.name,
                 url,
@@ -97,6 +108,9 @@ class SauceNAO:
                 verified_source=bool(pixiv_link and score >= 0.90),
                 match_level="similar" if score >= 0.65 else "unverified",
                 match_basis="SauceNAO 相似度",
+                work=work,
+                author=author,
+                character=character,
             ))
         return hits
 

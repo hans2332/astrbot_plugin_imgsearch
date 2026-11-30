@@ -42,14 +42,60 @@
     "default": 25
   },
   "image_similarity_threshold": {
-    "description": "图片同一性阈值（0 至 1，越高越严格）",
+    "description": "图片同一性阈值（兼容保留，0 至 1）",
     "type": "float",
     "default": 0.9
   },
-  "candidate_verify_threshold": {
-    "description": "候选图与原图同图核验 dHash 相似度阈值（0 至 1，默认 0.90）",
+  "identity_threshold": {
+    "description": "输入图与参考图同一性校验余弦阈值（本地 DINOv2-S，0 至 1，默认 0.90）",
     "type": "float",
     "default": 0.9
+  },
+  "verify_top_k": {
+    "description": "每个引擎核验前 K 名候选（默认 3）",
+    "type": "int",
+    "default": 3
+  },
+  "verify_embedding_api_key": {
+    "description": "向量核验 API 密钥（DashScope Multimodal-Embedding，留空则自动使用本地 DINOv2-S 模型）",
+    "type": "string",
+    "default": "",
+    "obfuscated": true
+  },
+  "verify_embedding_api_url": {
+    "description": "向量核验 API 完整地址",
+    "type": "string",
+    "default": "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
+  },
+  "verify_embedding_model": {
+    "description": "向量核验模型名（默认 tongyi-embedding-vision-flash，可填 qwen3-vl-embedding 等同格式模型）",
+    "type": "string",
+    "default": "tongyi-embedding-vision-flash"
+  },
+  "verify_api_confirmed_threshold": {
+    "description": "API 核验确认阈值（默认 0.67；若使用 qwen3-vl-embedding 建议设为 0.78）",
+    "type": "float",
+    "default": 0.67
+  },
+  "verify_api_gray_threshold": {
+    "description": "API 核验灰区阈值（默认 0.58；若使用 qwen3-vl-embedding 建议设为 0.70）",
+    "type": "float",
+    "default": 0.58
+  },
+  "verify_local_model_path": {
+    "description": "本地 DINOv2-S ONNX 模型路径（相对插件数据目录或绝对路径）",
+    "type": "string",
+    "default": "models/dinov2-small.onnx"
+  },
+  "verify_local_confirmed_threshold": {
+    "description": "本地模型核验确认阈值（默认 0.88）",
+    "type": "float",
+    "default": 0.88
+  },
+  "verify_local_gray_threshold": {
+    "description": "本地模型核验灰区阈值（默认 0.78）",
+    "type": "float",
+    "default": 0.78
   },
   "image_context_enabled": {
     "description": "启用会话图片上下文（记住本会话最近的图片，未带图搜图时回退使用最近一张）",

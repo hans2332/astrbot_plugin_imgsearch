@@ -35,6 +35,18 @@ def plugin(runtime, monkeypatch):
         main_module, "ImageFetcher",
         lambda proxy=None: verify_module.ImageFetcher(proxy=proxy, fetch_fn=AsyncMock(return_value=None)),
     )
+
+    async def _stub_local_embed(self, images):
+        vecs = []
+        for data in images:
+            with PillowImage.open(BytesIO(data)) as raw:
+                px = list(raw.convert("L").resize((4, 1), PillowImage.Resampling.BILINEAR).getdata())
+            diff = float(px[-1] - px[0])
+            norm = (diff * diff + 1.0) ** 0.5
+            vecs.append([diff / norm, 1.0 / norm])
+        return vecs
+
+    monkeypatch.setattr(verify_module.LocalDINOv2Backend, "embed_batch", _stub_local_embed)
     yield instance
     asyncio.run(instance.terminate())
 
@@ -155,6 +167,19 @@ def test_serpapi_receives_only_verified_qq_image_urls(runtime, adapters, monkeyp
     from astrbot.api.message_components import Image, Reply
 
     instance, _ = runtime
+    verify_module = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.verify")
+
+    async def _stub_embed(self, images):
+        vecs = []
+        for data in images:
+            with PillowImage.open(BytesIO(data)) as raw:
+                px = list(raw.convert("L").resize((4, 1), PillowImage.Resampling.BILINEAR).getdata())
+            diff = float(px[-1] - px[0])
+            norm = (diff * diff + 1.0) ** 0.5
+            vecs.append([diff / norm, 1.0 / norm])
+        return vecs
+
+    monkeypatch.setattr(verify_module.LocalDINOv2Backend, "embed_batch", _stub_embed)
     monkeypatch.setitem(instance.config, "engine_enabled", {"serpapi": True})
     monkeypatch.setitem(instance.config, "credentials", {"serpapi": {"api_key": "fixture-key"}})
     url = "https://multimedia.nt.qq.com.cn/download?file=image&token=fixture"
@@ -236,13 +261,13 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         await send(a_choice)
         assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
         assert node_texts(a_choice) == [
-            "来源：来源 A\nhttps://alpha.invalid/a",
-            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：画面匹配\n图片获取失败\nhttps://alpha.invalid/b\n匹配：疑似",
+            "已确认来源：Alpha 图片（alpha.invalid）\n作品：来源 A\n来源：https://alpha.invalid/a",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：画面匹配\n图片获取失败\nhttps://alpha.invalid/b（50.0%）\n匹配：未能核验",
         ]
 
         private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
         await send(private)
-        assert node_texts(private, group=False)[0].startswith("来源：")
+        assert node_texts(private, group=False)[0].startswith("已确认来源：")
         assert calls == [("beta", second), ("alpha", first), ("alpha", second)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
@@ -281,19 +306,23 @@ def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
         event = adapters("搜图")
         await delivery.send_results(event, results, fetch_image=fetch_image)
         nodes = event.bot.call_action.await_args.kwargs["messages"]
-        assert nodes[0]["data"]["content"][0]["data"]["text"] == "来源：最高\nhttps://top.invalid"
+        assert nodes[0]["data"]["content"][0]["data"]["text"] == (
+            "已确认来源：引擎甲（top.invalid）\n作品：最高\n来源：https://top.invalid"
+        )
         content = nodes[1]["data"]["content"]
         assert content[0]["data"]["text"] == (
             "引擎甲\n最高\nhttps://top.invalid\n相似度：99.0%\n匹配：画面匹配"
-            "\nhttps://mid.invalid\n匹配：疑似\nhttps://low.invalid\n匹配：疑似"
         )
         assert content[1]["type"] == "image"
         assert content[1]["data"]["file"].startswith("base64://")
+        assert content[2]["data"]["text"] == (
+            "https://mid.invalid（70.0%）\n匹配：疑似\nhttps://low.invalid（50.0%）\n匹配：疑似"
+        )
         assert len(nodes[2]["data"]["content"]) == 1
-        assert nodes[2]["data"]["content"][0]["data"]["text"] == "引擎乙\n失败：搜索超时"
+        assert nodes[2]["data"]["content"][0]["data"]["text"].startswith("引擎丙\n图拉不到")
+        assert "图片获取失败" in nodes[2]["data"]["content"][0]["data"]["text"]
         assert len(nodes[3]["data"]["content"]) == 1
-        assert nodes[3]["data"]["content"][0]["data"]["text"].startswith("引擎丙\n图拉不到")
-        assert "图片获取失败" in nodes[3]["data"]["content"][0]["data"]["text"]
+        assert nodes[3]["data"]["content"][0]["data"]["text"] == "引擎乙\n失败：搜索超时"
 
     asyncio.run(scenario())
 
@@ -343,8 +372,7 @@ def test_session_expiry(plugin, adapters, fake_engines, monkeypatch):
 
 
 @pytest.mark.parametrize(("kind", "matches"), [
-    ("原图", True), ("重编码", True), ("6 位不同", True), ("7 位不同", False),
-    ("错图", False), ("参考图缺失", False), ("解码失败", False),
+    ("原图", True), ("重编码", True), ("错图", False), ("参考图缺失", False), ("解码失败", False),
 ])
 def test_image_identity(kind, matches, plugin, adapters, fake_engines, tmp_path):
     from astrbot.api.message_components import Image
@@ -356,10 +384,6 @@ def test_image_identity(kind, matches, plugin, adapters, fake_engines, tmp_path)
     content = sample()
     if kind == "重编码":
         content = sample(size=(72, 64), format="JPEG")
-    elif kind in {"6 位不同", "7 位不同"}:
-        changed = int(kind[0])
-        row = [20 + x * 20 if x <= changed else 10 - (x - changed) for x in range(9)]
-        content = sample([row] + [[200 - x * 20 for x in range(9)]] * 7)
     elif kind == "错图":
         content = sample([[20 + x * 20 for x in range(9)]] * 8)
     elif kind == "参考图缺失":
@@ -447,7 +471,9 @@ def test_llm_tool_defaults_named_toggle_and_single_delivery(runtime, plugin, ada
         run_context = ContextWrapper(context=AstrAgentContext(context=plugin.context, event=default))
         assert [result async for result in FunctionToolExecutor.execute(tool, run_context)] == [None]
         assert default.is_stopped()
-        assert [line.split("\n")[0] for line in node_texts(default)] == ["来源：来源 A", "Alpha 图片", "Beta 图片"]
+        assert [line.split("\n")[0] for line in node_texts(default)] == [
+            "已确认来源：Alpha 图片（alpha.invalid）", "Alpha 图片", "Beta 图片",
+        ]
         assert [result async for result in tool.handler(default)] == ["这条消息已由搜图插件处理。"]
         default.bot.call_action.assert_awaited_once()
 
@@ -548,11 +574,18 @@ def test_concurrency_timeout_and_safe_logging(
             plugin.engines.register(engine)
         event = adapters("查找出处", Image.fromBytes(sample()))
         assert [result async for result in tool.handler(event)] == [None]
-        summary = "来源：来源\nhttps://fast.invalid" if hit else "已查完全部引擎，没有找到这张图"
-        fast_node = "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：画面匹配\n图片获取失败" if hit else "fast\n无匹配"
-        assert node_texts(event) == [
-            summary, "slow\n失败：搜索超时", fast_node, "error\n失败：搜索失败（RuntimeError）",
+        summary = (
+            "已确认来源：fast（fast.invalid）\n作品：来源\n来源：https://fast.invalid"
+            if hit else "已查完全部引擎，没有找到这张图"
+        )
+        fast_node = (
+            "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：画面匹配\n图片获取失败"
+            if hit else "fast\n无匹配"
+        )
+        expected = [summary, fast_node, "slow\n失败：搜索超时", "error\n失败：搜索失败（RuntimeError）"] if hit else [
+            summary, fast_node, "slow\n失败：搜索超时", "error\n失败：搜索失败（RuntimeError）",
         ]
+        assert node_texts(event) == expected
         assert concurrent.is_set()
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
@@ -601,7 +634,7 @@ def test_non_qq_text_fallback_merges_multiple_engines_into_one_message(adapters,
         assert text_event.sent[0] == "\n\n".join(
             delivery.result_lines(results, image_failed=[True, False, False])
         )
-        assert "来源：图甲" in text_event.sent[0]
+        assert "已确认来源：引擎甲（a.invalid）" in text_event.sent[0]
         assert "引擎甲" in text_event.sent[0]
         assert "图片获取失败" in text_event.sent[0]
         assert "引擎乙\n失败：搜索超时" in text_event.sent[0]
@@ -885,7 +918,7 @@ def test_direct_trigger_split_turn_and_dedup_window(
         assert plugin.accepts(ask)
         await plugin.on_image_search_message(ask)
         assert ask.is_stopped()
-        assert node_texts(ask)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert node_texts(ask)[0].startswith("已确认来源：Alpha 图片（alpha.invalid）")
         assert calls == [("alpha", data), ("beta", data)]
 
         # 去重窗口内模型又对同一张图调工具时应直接短路，不重复搜图
@@ -914,7 +947,7 @@ def test_direct_trigger_same_message_with_image(
         assert plugin.accepts(msg)
         await plugin.on_image_search_message(msg)
         assert msg.is_stopped()
-        assert node_texts(msg)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert node_texts(msg)[0].startswith("已确认来源：Alpha 图片（alpha.invalid）")
         assert calls == [("alpha", data), ("beta", data)]
 
     caplog.clear()
@@ -983,7 +1016,7 @@ def test_direct_trigger_works_with_file_image_in_context(
         assert plugin.accepts(ask)
         await plugin.on_image_search_message(ask)
         assert ask.is_stopped()
-        assert node_texts(ask)[0] == "来源：来源 A\nhttps://alpha.invalid/a"
+        assert node_texts(ask)[0].startswith("已确认来源：Alpha 图片（alpha.invalid）")
         assert calls == [("alpha", data), ("beta", data)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))

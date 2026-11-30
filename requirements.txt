@@ -2,3 +2,5 @@ httpx[socks]>=0.28,<1
 Pillow>=10,<12
 beautifulsoup4>=4.12,<5
 aiohttp>=3.11.18,<4
+onnxruntime>=1.18,<2
+numpy>=1.26,<3

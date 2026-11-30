@@ -1,4 +1,4 @@
-"""P8+P9：候选同图核验、confirmed 提前交付、全失败结论、排序与取图兜底链测试。"""
+"""P10：双后端核验、前 K 名候选核验、两段式裁剪、引擎内/间排序、结论三态、同一性校验与总预算测试。"""
 
 import asyncio
 import importlib
@@ -17,131 +17,64 @@ VERIFY_MOD = f"data.plugins.{PLUGIN}.imgsearch.verify"
 IMAGES_MOD = f"data.plugins.{PLUGIN}.imgsearch.images"
 
 
-def _make_png(pattern: str) -> bytes:
-    """生成具有明确不同 dHash 的测试图：'query' 与 'different' 汉明距离远大于阈值。"""
-    img = PillowImage.new("L", (9, 8))
-    if pattern == "query":
-        rows = [[240 - x * 25 for x in range(9)] for _ in range(8)]
+def _make_png(tag: str) -> bytes:
+    img = PillowImage.new("RGB", (40, 40), color=(30, 30, 30))
+    if tag == "query":
+        for y in range(15, 25):
+            for x in range(40):
+                img.putpixel((x, y), (240, 10, 10))
+    elif tag == "crop_match":
+        # 中心像 query，外围不同（模拟裁剪/加边框，全图落灰区、3 视角裁剪命中）
+        for y in range(15, 25):
+            for x in range(10, 30):
+                img.putpixel((x, y), (240, 10, 10))
     else:
-        rows = [[20 + x * 25 for x in range(9)] for _ in range(8)]
-    img.putdata([px for row in rows for px in row])
+        for x in range(15, 25):
+            for y in range(40):
+                img.putpixel((x, y), (10, 240, 10))
     buf = BytesIO()
-    img.resize((36, 32)).save(buf, format="PNG")
+    img.save(buf, format="PNG")
     return buf.getvalue()
 
 
 class _StubEngine:
-    def __init__(self, eid: str, name: str, fn):
+    def __init__(self, eid: str, name: str, fn, *, url_capable: bool = False):
         self.id = eid
         self.name = name
         self._fn = fn
+        self.supports_url_search = url_capable
 
     async def search(self, image, client, credentials, options=None):
-        return await self._fn()
+        return await self._fn(image)
 
 
-def test_fake_candidate_does_not_trigger_early_delivery_and_reports_not_found(runtime, caplog):
-    engines = importlib.import_module(ENGINES_MOD)
-    delivery = importlib.import_module(DELIVERY_MOD)
-    verify = importlib.import_module(VERIFY_MOD)
+class _StubBackend:
+    def __init__(self, name: str, fn, *, enabled: bool = True):
+        self.name = name
+        self.enabled = enabled
+        self._fn = fn
+        self.calls = 0
 
-    query_bytes = _make_png("query")
-    fake_bytes = _make_png("different")
-    slow_finished = asyncio.Event()
-
-    async def fake_fetch(url: str) -> bytes | None:
-        return fake_bytes if url == "https://thumb.example/fake.png" else None
-
-    async def fast_fn():
-        return [engines.SearchHit("假候选", "https://fake.example/1", thumbnail="https://thumb.example/fake.png")]
-
-    async def slow_fn():
-        await asyncio.sleep(0.25)
-        slow_finished.set()
-        return []
-
-    async def scenario():
-        fetcher = verify.ImageFetcher(fetch_fn=fake_fetch)
-        results = await engines.search_engines(
-            [_StubEngine("fast", "Fast", fast_fn), _StubEngine("slow", "Slow", slow_fn)],
-            engines.SearchImage(query_bytes, "image/png", "query.png"),
-            proxy=None, timeout=5, credentials={},
-            search_id="testfake", soft_deadline=0.08,
-            verify_threshold=0.90, image_fetcher=fetcher,
-        )
-        assert slow_finished.is_set()
-        assert not results[0].unfinished and not results[1].unfinished
-        assert results[0].hits[0].confirmed is False
-        assert results[0].hits[0].hash_similarity is not None and results[0].hits[0].hash_similarity < 0.90
-        lines = delivery.result_lines(results)
-        assert lines[0] == "已查完全部引擎，没有找到这张图"
-        assert "匹配：疑似" in lines[1]
-        assert "已找到" not in "\n".join(lines)
-
-    caplog.clear()
-    with caplog.at_level("INFO"):
-        asyncio.run(asyncio.wait_for(scenario(), timeout=3))
-    assert "stage=verify engine=fast" in caplog.text
-    assert "confirmed=false" in caplog.text
-    assert "stage=deliver mode=all_completed confirmed=false" in caplog.text
+    async def embed_batch(self, images: list[bytes]) -> list[list[float]]:
+        self.calls += 1
+        return [self._fn(data, len(images)) for data in images]
 
 
-def test_slow_engine_confirmed_in_extension_triggers_immediate_delivery(runtime, caplog):
-    engines = importlib.import_module(ENGINES_MOD)
-    delivery = importlib.import_module(DELIVERY_MOD)
-    verify = importlib.import_module(VERIFY_MOD)
-
-    query_bytes = _make_png("query")
-    fake_bytes = _make_png("different")
-    very_slow_cancelled = asyncio.Event()
-
-    async def fetch_fn(url: str) -> bytes | None:
-        if url == "https://thumb.example/fake.png":
-            return fake_bytes
-        if url == "https://thumb.example/real.png":
-            return query_bytes
-        return None
-
-    async def fast_fake():
-        return [engines.SearchHit("假候选", "https://fake.example/1", thumbnail="https://thumb.example/fake.png")]
-
-    async def medium_real():
-        await asyncio.sleep(0.18)
-        return [engines.SearchHit("真来源", "https://real.example/art", thumbnail="https://thumb.example/real.png")]
-
-    async def very_slow():
-        try:
-            await asyncio.Future()
-        finally:
-            very_slow_cancelled.set()
-
-    async def scenario():
-        fetcher = verify.ImageFetcher(fetch_fn=fetch_fn)
-        results = await engines.search_engines(
-            [
-                _StubEngine("fast", "Fast", fast_fake),
-                _StubEngine("medium", "Medium", medium_real),
-                _StubEngine("veryslow", "VerySlow", very_slow),
-            ],
-            engines.SearchImage(query_bytes, "image/png", "query.png"),
-            proxy=None, timeout=5, credentials={},
-            search_id="testext", soft_deadline=0.05,
-            verify_threshold=0.90, image_fetcher=fetcher,
-        )
-        assert not results[0].unfinished and results[0].hits[0].confirmed is False
-        assert not results[1].unfinished and results[1].hits[0].confirmed is True
-        assert results[1].hits[0].hash_similarity == 1.0
-        assert results[2].unfinished and very_slow_cancelled.is_set()
-        assert delivery.result_lines(results)[0] == "来源：真来源\nhttps://real.example/art"
-
-    caplog.clear()
-    with caplog.at_level("INFO"):
-        asyncio.run(asyncio.wait_for(scenario(), timeout=3))
-    assert "stage=verify engine=medium hash_sim=1.0000 confirmed=true" in caplog.text
-    assert "stage=deliver mode=confirmed_early confirmed=true" in caplog.text
+def _classify_bytes(data: bytes) -> str:
+    # 通过中心像素特征区分全图、裁剪图与其他图
+    with PillowImage.open(BytesIO(data)) as raw:
+        rgb = raw.convert("RGB")
+        w, h = rgb.size
+        c = rgb.getpixel((w // 2, h // 2))
+        edge = rgb.getpixel((0, h // 2))
+    if c[0] > 180 and edge[0] > 180:
+        return "full_match"
+    if c[0] > 180:
+        return "center_match"
+    return "other"
 
 
-def test_direct_url_and_og_image_fallback_shared_single_download(runtime, monkeypatch):
+def test_top_k_confirms_second_candidate_reorders_inline_image_and_summarizes(runtime, caplog):
     engines = importlib.import_module(ENGINES_MOD)
     delivery = importlib.import_module(DELIVERY_MOD)
     verify = importlib.import_module(VERIFY_MOD)
@@ -150,43 +83,65 @@ def test_direct_url_and_og_image_fallback_shared_single_download(runtime, monkey
     from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
     query_bytes = _make_png("query")
-    orig_client = httpx.AsyncClient
-    requests_seen = []
+    wrong_bytes = _make_png("other")
+    slow_cancelled = asyncio.Event()
 
-    def handler(request):
-        requests_seen.append(str(request.url))
-        if str(request.url) == "https://cdn.example/direct.png":
-            return httpx.Response(200, content=query_bytes, headers={"Content-Type": "image/png"})
-        if str(request.url) == "https://site.example/post/42":
-            return httpx.Response(
-                200,
-                text='<html><head><meta property="og:image" content="/media/og.png"></head><body>ok</body></html>',
-                headers={"Content-Type": "text/html; charset=utf-8"},
-            )
-        if str(request.url) == "https://site.example/media/og.png":
-            return httpx.Response(200, content=query_bytes, headers={"Content-Type": "image/png"})
-        return httpx.Response(404)
+    async def fetch_fn(url: str) -> bytes | None:
+        if url == "https://thumb.example/wrong.png":
+            return wrong_bytes
+        if url == "https://thumb.example/right.png":
+            return query_bytes
+        return None
 
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(verify.httpx, "AsyncClient", lambda **kwargs: orig_client(transport=transport, **kwargs))
+    # 向量映射：full_match -> [1, 0], other -> [0, 1]
+    def embed_fn(data: bytes, _batch_len: int) -> list[float]:
+        return [1.0, 0.0] if _classify_bytes(data) == "full_match" else [0.0, 1.0]
 
-    async def direct_engine():
-        return [engines.SearchHit("直链图", "https://cdn.example/direct.png", thumbnail=None)]
+    api_backend = _StubBackend("api:tongyi-embedding-vision-flash", embed_fn)
 
-    async def og_engine():
-        return [engines.SearchHit("网页图", "https://site.example/post/42", thumbnail=None)]
+    async def sn_fn(_img):
+        return [
+            engines.SearchHit("错误第1名", "https://wrong.example/1", 0.91, thumbnail="https://thumb.example/wrong.png"),
+            engines.SearchHit(
+                "正确第2名",
+                "https://www.pixiv.net/artworks/88888",
+                0.82,
+                thumbnail="https://thumb.example/right.png",
+                work="星夜幻梦",
+                author="画师甲",
+                character="角色乙",
+            ),
+            engines.SearchHit("第3名", "https://other.example/3", 0.70, thumbnail="https://thumb.example/wrong.png"),
+        ]
+
+    async def slow_fn(_img):
+        try:
+            await asyncio.Future()
+        finally:
+            slow_cancelled.set()
 
     async def scenario():
-        fetcher = verify.ImageFetcher(proxy=None)
+        fetcher = verify.ImageFetcher(fetch_fn=fetch_fn)
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(api_key="k", top_k=3),
+            fetcher,
+            query_bytes,
+            api_backend=api_backend,
+        )
         results = await engines.search_engines(
-            [_StubEngine("direct", "Direct", direct_engine), _StubEngine("og", "OG", og_engine)],
+            [
+                _StubEngine("saucenao", "SauceNAO", sn_fn),
+                _StubEngine("slow", "SlowEngine", slow_fn),
+            ],
             engines.SearchImage(query_bytes, "image/png", "query.png"),
             proxy=None, timeout=5, credentials={},
-            search_id="testog", verify_threshold=0.90, image_fetcher=fetcher,
+            search_id="p10topk", soft_deadline=0.05, verifier=verifier,
         )
-        assert results[0].hits[0].preview_bytes == query_bytes
-        assert results[1].hits[0].preview_bytes == query_bytes
-        assert results[0].hits[0].confirmed and results[1].hits[0].confirmed
+        assert slow_cancelled.is_set()
+        assert results[1].unfinished
+        # 第 2 名被确认为 confirmed
+        assert results[0].hits[0].confirmed is False
+        assert results[0].hits[1].confirmed is True
 
         msg = AstrBotMessage()
         msg.type = MessageType.GROUP_MESSAGE
@@ -199,108 +154,235 @@ def test_direct_url_and_og_image_fallback_shared_single_download(runtime, monkey
         )
         bot = SimpleNamespace(call_action=AsyncMock(), send_group_msg=AsyncMock(), send_private_msg=AsyncMock())
         event = AiocqhttpMessageEvent("搜图", msg, PlatformMetadata("aiocqhttp", "", "t"), "200", bot)
+        await delivery.send_results(event, results, image_fetcher=fetcher, search_id="p10topk")
 
-        await delivery.send_results(event, results, image_fetcher=fetcher, search_id="testog")
         nodes = bot.call_action.await_args.kwargs["messages"]
-        assert nodes[1]["data"]["content"][1]["type"] == "image"
-        assert nodes[2]["data"]["content"][1]["type"] == "image"
-        assert "图片获取失败" not in nodes[1]["data"]["content"][0]["data"]["text"]
-        assert "图片获取失败" not in nodes[2]["data"]["content"][0]["data"]["text"]
+        # 结论节点包含元数据总结
+        summary = nodes[0]["data"]["content"][0]["data"]["text"]
+        assert "已确认来源：SauceNAO（www.pixiv.net）" in summary
+        assert "作品：星夜幻梦" in summary
+        assert "作者/画师：画师甲" in summary
+        assert "角色：角色乙" in summary
+        assert "来源：https://www.pixiv.net/artworks/88888" in summary
 
-        # 验证同图只下载一次（核验与展示共用，无二次请求）
-        assert requests_seen.count("https://cdn.example/direct.png") == 1
-        assert requests_seen.count("https://site.example/post/42") == 1
-        assert requests_seen.count("https://site.example/media/og.png") == 1
+        # 引擎区块内：第 2 名重排至第 1 位，且图片紧跟第一条链接之后、在其余链接之前
+        sn_content = nodes[1]["data"]["content"]
+        assert sn_content[0]["type"] == "text"
+        assert "https://www.pixiv.net/artworks/88888" in sn_content[0]["data"]["text"]
+        assert "核验分 100.0%" in sn_content[0]["data"]["text"]
+        assert sn_content[1]["type"] == "image"
+        assert sn_content[2]["type"] == "text"
+        assert "https://wrong.example/1" in sn_content[2]["data"]["text"]
 
-    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+    assert "stage=verify engine=saucenao rank=2 backend=api:tongyi-embedding-vision-flash" in caplog.text
+    assert "verdict=confirmed" in caplog.text
+    assert "stage=deliver mode=confirmed_early confirmed=true" in caplog.text
 
 
-def test_image_fetch_all_failed_marks_explicitly_on_both_qq_and_text(runtime):
+def test_two_stage_gray_to_confirmed_and_api_fallback_to_local(runtime, caplog):
     engines = importlib.import_module(ENGINES_MOD)
     delivery = importlib.import_module(DELIVERY_MOD)
-    from aiocqhttp import Event
-    from astrbot.api.event import AstrMessageEvent
-    from astrbot.api.platform import AstrBotMessage, MessageMember, MessageType, PlatformMetadata
-    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
+    verify = importlib.import_module(VERIFY_MOD)
 
-    results = [
-        engines.EngineResult(
-            SimpleNamespace(id="noimg", name="无图引擎"),
-            (engines.SearchHit("候选", "https://broken.invalid/page", thumbnail="https://broken.invalid/t.png"),),
-        )
-    ]
+    query_bytes = _make_png("query")
+    crop_bytes = _make_png("crop_match")
 
-    async def always_none(_url: str) -> bytes | None:
-        return None
+    async def fetch_fn(url: str) -> bytes | None:
+        return crop_bytes if url == "https://thumb.example/crop.png" else None
 
-    class TextEvent(AstrMessageEvent):
-        def __init__(self, msg):
-            super().__init__("", msg, PlatformMetadata("test", "", "t"), "100")
-            self.sent = []
+    class _FailingApi:
+        name = "api:tongyi-embedding-vision-flash"
+        enabled = True
 
-        async def send(self, message):
-            self.sent.append(message.get_plain_text())
+        async def embed_batch(self, _images):
+            raise TimeoutError("api timeout")
+
+    # 本地模型模拟：全图落入灰区 (cos([1, 0], [0.82, 0.57]) = 0.82 in [0.78, 0.88))，
+    # 而 3 视角裁出中心区域时达到 full_match ([1, 0]) -> 1.0 >= 0.88 -> confirmed!
+    def local_embed(data: bytes, batch_len: int) -> list[float]:
+        kind = _classify_bytes(data)
+        if kind == "full_match":
+            return [1.0, 0.0]
+        if kind == "center_match":
+            return [0.82, (1.0 - 0.82 * 0.82) ** 0.5]
+        return [0.0, 1.0]
+
+    local_backend = _StubBackend("local", local_embed)
+
+    async def yandex_fn(_img):
+        return [engines.SearchHit("裁剪候选", "https://crop.example/1", thumbnail="https://thumb.example/crop.png")]
 
     async def scenario():
-        msg = AstrBotMessage()
-        msg.type = MessageType.GROUP_MESSAGE
-        msg.group_id = "200"
-        msg.sender = MessageMember("100", "u")
-        msg.message = []
-        msg.self_id = "999"
-        msg.raw_message = Event.from_payload(
-            {"post_type": "message", "message_type": "group", "self_id": 999, "user_id": 100, "group_id": 200}
+        fetcher = verify.ImageFetcher(fetch_fn=fetch_fn)
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(api_key="k", top_k=3),
+            fetcher,
+            query_bytes,
+            api_backend=_FailingApi(),
+            local_backend=local_backend,
         )
-        bot = SimpleNamespace(call_action=AsyncMock(), send_group_msg=AsyncMock(), send_private_msg=AsyncMock())
-        qq_event = AiocqhttpMessageEvent("搜图", msg, PlatformMetadata("aiocqhttp", "", "t"), "200", bot)
-        await delivery.send_results(qq_event, results, fetch_image=always_none)
-        qq_block = bot.call_action.await_args.kwargs["messages"][1]["data"]["content"][0]["data"]["text"]
-        assert "图片获取失败" in qq_block
+        results = await engines.search_engines(
+            [_StubEngine("yandex", "Yandex Images", yandex_fn)],
+            engines.SearchImage(query_bytes, "image/png", "query.png"),
+            proxy=None, timeout=5, credentials={},
+            search_id="p10gray", verifier=verifier,
+        )
+        hit = results[0].hits[0]
+        assert hit.confirmed is True
+        assert hit.verify_backend == "local"
+        assert hit.verify_tier == "multi"
+        assert hit.verify_score >= 0.88
+        lines = delivery.result_lines(results)
+        assert lines[0].startswith("已确认来源：Yandex Images（crop.example）")
 
-        text_event = TextEvent(msg)
-        await delivery.send_results(text_event, results, fetch_image=always_none)
-        assert len(text_event.sent) == 1
-        assert "图片获取失败" in text_event.sent[0]
-        assert "已查完全部引擎，没有找到这张图" in text_event.sent[0]
-
-    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+    assert "stage=verify_fallback engine=yandex from=api:tongyi-embedding-vision-flash to=local" in caplog.text
+    assert "backend=local" in caplog.text and "tier=multi verdict=confirmed" in caplog.text
 
 
-def test_sorting_engine_score_first_then_hash_then_original_order(runtime):
+def test_conclusion_gray_state_and_unverifiable_and_inter_engine_ordering(runtime):
     engines = importlib.import_module(ENGINES_MOD)
     delivery = importlib.import_module(DELIVERY_MOD)
-    hit = engines.SearchHit
+    verify = importlib.import_module(VERIFY_MOD)
 
-    # 1) 无分数引擎：按哈希相似度降序，两者皆无保持原序并排在后面
-    unscored = engines.EngineResult(
-        SimpleNamespace(id="yandex", name="Yandex Images"),
-        (
-            hit("无分1", "https://a.example"),
-            hit("低哈希", "https://b.example", hash_similarity=0.60),
-            hit("无分2", "https://c.example"),
-            hit("高哈希", "https://d.example", hash_similarity=0.95, confirmed=True),
-        ),
-    )
-    top = delivery._top_hits(unscored)
-    assert [h.title for h in top] == ["高哈希", "低哈希", "无分1"]
-    block, _ = delivery._engine_block(unscored)
-    assert "相似度：95.0%（哈希）" in block
+    query_bytes = _make_png("query")
+    gray_bytes = _make_png("other")
 
-    # 2) 全无分数引擎：保持原序并标注「无分数」
-    pure_unscored = engines.EngineResult(
-        SimpleNamespace(id="eh", name="E-Hentai"),
-        (hit("第一", "https://1.example"), hit("第二", "https://2.example")),
-    )
-    assert [h.title for h in delivery._top_hits(pure_unscored)] == ["第一", "第二"]
-    block2, _ = delivery._engine_block(pure_unscored)
-    assert "相似度：无分数" in block2
+    async def fetch_fn(url: str) -> bytes | None:
+        return gray_bytes if url == "https://thumb.example/gray.png" else None
 
-    # 3) 有自带分数引擎：自带分数优先于哈希相似度
-    scored = engines.EngineResult(
-        SimpleNamespace(id="sn", name="SauceNAO"),
-        (
-            hit("引擎低分高哈希", "https://low.example", similarity=0.70, hash_similarity=0.99),
-            hit("引擎高分低哈希", "https://high.example", similarity=0.92, hash_similarity=0.50),
-        ),
+    # query 及裁剪视角返回 [1.0, 0.0]，候选返回 [0.83, ...] -> 落入灰区 [0.78, 0.88)
+    local_backend = _StubBackend(
+        "local",
+        lambda data, _n: [1.0, 0.0] if _classify_bytes(data) == "full_match"
+        else [0.83, (1.0 - 0.83 * 0.83) ** 0.5],
     )
-    assert [h.title for h in delivery._top_hits(scored)] == ["引擎高分低哈希", "引擎低分高哈希"]
+
+    async def scenario():
+        fetcher = verify.ImageFetcher(fetch_fn=fetch_fn)
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(api_key="", top_k=3),
+            fetcher,
+            query_bytes,
+            local_backend=local_backend,
+        )
+        gray_hits = await verifier.verify_hits(
+            "yandex",
+            [engines.SearchHit("灰区候选", "https://gray.example/1", thumbnail="https://thumb.example/gray.png")],
+            search_id="p10g",
+        )
+        unverif_hits = await verifier.verify_hits(
+            "animetrace",
+            [engines.SearchHit("无法下载图", "https://animetrace.com/")],
+            search_id="p10g",
+        )
+        results = [
+            engines.EngineResult(SimpleNamespace(id="err", name="FailedEng"), error="搜索超时"),
+            engines.EngineResult(SimpleNamespace(id="empty", name="EmptyEng"), hits=()),
+            engines.EngineResult(SimpleNamespace(id="at", name="AnimeTrace"), hits=tuple(unverif_hits)),
+            engines.EngineResult(SimpleNamespace(id="yx", name="Yandex Images"), hits=tuple(gray_hits)),
+        ]
+        lines = delivery.result_lines(results)
+        # 结论为灰区三态之一 + 明确标注部分候选未能核验
+        assert lines[0].startswith("找到高度疑似结果，可能为裁剪或改图版本")
+        assert "https://gray.example/1" in lines[0]
+        assert "部分候选未能完成图像核验。" in lines[0]
+        # 区块排序：Yandex (有核验分) > 已完成无分 (EmptyEng/AnimeTrace) > FailedEng (失败)
+        assert lines[1].startswith("Yandex Images\n")
+        assert lines[4].startswith("FailedEng\n失败：搜索超时")
+        assert "匹配：未能核验" in "\n".join(lines)
+
+        # 全无灰区且存在未能核验：结论为没找到 + 未能核验提示
+        no_gray = [
+            engines.EngineResult(SimpleNamespace(id="at", name="AnimeTrace"), hits=tuple(unverif_hits)),
+        ]
+        lines2 = delivery.result_lines(no_gray)
+        assert lines2[0] == "已查完全部引擎，没有找到这张图\n部分候选未能完成图像核验。"
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_identity_check_with_local_model_and_unavailable_passthrough(runtime, tmp_path, caplog):
+    images_mod = importlib.import_module(IMAGES_MOD)
+    verify_mod = importlib.import_module(VERIFY_MOD)
+
+    q_file = tmp_path / "ref.png"
+    recomp_file = tmp_path / "recomp.jpg"
+    other_file = tmp_path / "other.png"
+
+    q_bytes = _make_png("query")
+    q_file.write_bytes(q_bytes)
+    with PillowImage.open(BytesIO(q_bytes)) as raw:
+        buf = BytesIO()
+        raw.convert("RGB").save(buf, format="JPEG", quality=80)
+        recomp_file.write_bytes(buf.getvalue())
+    other_file.write_bytes(_make_png("other"))
+
+    local_backend = _StubBackend(
+        "local",
+        lambda data, _n: [1.0, 0.0] if _classify_bytes(data) == "full_match" else [0.0, 1.0],
+    )
+    verifier_ok = verify_mod.CandidateVerifier(
+        verify_mod.VerifyConfig(), verify_mod.ImageFetcher(), local_backend=local_backend,
+    )
+
+    async def scenario():
+        att_ok = images_mod.Attachment(str(q_file), str(recomp_file))
+        ref_vec = await images_mod.reference_embedding(att_ok, verifier_ok, "id1")
+        img = await images_mod.verified_image(att_ok, ref_vec, 0.90, verifier_ok, "id1")
+        assert img.content == recomp_file.read_bytes()
+
+        att_bad = images_mod.Attachment(str(q_file), str(other_file))
+        try:
+            await images_mod.verified_image(att_bad, ref_vec, 0.90, verifier_ok, "id2")
+            raise AssertionError("expected ImageError for mismatched image")
+        except images_mod.ImageError as exc:
+            assert "不一致" in str(exc)
+
+        # 本地模型不可用时放行并记日志
+        broken_local = verify_mod.LocalDINOv2Backend("/nonexistent/dinov2-small.onnx")
+        verifier_missing = verify_mod.CandidateVerifier(
+            verify_mod.VerifyConfig(), verify_mod.ImageFetcher(), local_backend=broken_local,
+        )
+        ref_none = await images_mod.reference_embedding(att_bad, verifier_missing, "id3")
+        assert ref_none is None
+        passed = await images_mod.verified_image(att_bad, ref_none, 0.90, verifier_missing, "id3")
+        assert passed.content == other_file.read_bytes()
+
+    caplog.clear()
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+    assert "stage=identity_check" in caplog.text and "outcome=skipped_unavailable" in caplog.text
+
+
+def test_engine_timeout_is_total_budget_across_retries(runtime):
+    engines = importlib.import_module(ENGINES_MOD)
+
+    class SlowRetryEngine:
+        id = "slowretry"
+        name = "SlowRetry"
+        supports_url_search = True
+        attempts = 0
+
+        async def search(self, image, client, credentials, options=None):
+            self.attempts += 1
+            await asyncio.sleep(0.18)
+            raise httpx.ConnectError("simulated fail after 180ms")
+
+    async def scenario():
+        eng = SlowRetryEngine()
+        # 总预算 0.25s：第 1 次尝试耗 0.18s 后重试第 2 次（0.18s），必须在 0.25s 总预算处截断！
+        res, = await engines.search_engines(
+            [eng],
+            engines.SearchImage(_make_png("query"), "image/png", "q.png", image_url="https://i.ibb.co/x/q.png"),
+            proxy=None, timeout=0.25, credentials={}, search_id="p10budget",
+        )
+        assert res.error == "搜索超时"
+        assert eng.attempts == 2
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))
