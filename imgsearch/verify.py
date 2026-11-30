@@ -1,22 +1,32 @@
-"""候选图预下载（带 URL 去重缓存与 og:image 兜底）及同图 dHash 核验。"""
+"""候选图预下载（URL 去重缓存与 og:image 兜底）及双后端向量核验（API 主 / 本地 DINOv2-S 备）。"""
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from dataclasses import replace
+import base64
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, replace
+from io import BytesIO
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urljoin, urlsplit
 
 import httpx
+import numpy as np
 from astrbot.api import logger
 from bs4 import BeautifulSoup
+from PIL import Image as PillowImage
+from PIL import ImageOps
 
 from .clients.common import web_url
-from .images import compute_dhash, dhash_similarity
 
 FETCH_TIMEOUT_SECONDS = 10
+API_TIMEOUT_SECONDS = 15
 MAX_PREVIEW_BYTES = 2_000_000
 MAX_HTML_BYTES = 262_144
 DIRECT_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif")
+
+_IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
+_IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
+_DEFAULT_API_URL = "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
 
 FetchImageFn = Callable[[str], Awaitable[bytes | None]]
 
@@ -24,8 +34,7 @@ FetchImageFn = Callable[[str], Awaitable[bytes | None]]
 def is_direct_image_url(url: str | None) -> bool:
     if not isinstance(url, str) or not url.startswith(("http://", "https://")):
         return False
-    path = urlsplit(url).path.casefold()
-    return path.endswith(DIRECT_IMAGE_SUFFIXES)
+    return urlsplit(url).path.casefold().endswith(DIRECT_IMAGE_SUFFIXES)
 
 
 def extract_og_image(html_text: str, base_url: str) -> str:
@@ -46,6 +55,79 @@ def extract_og_image(html_text: str, base_url: str) -> str:
                 if resolved:
                     return resolved
     return ""
+
+
+def _l2_normalize(vec: np.ndarray) -> list[float]:
+    norm = float(np.linalg.norm(vec))
+    if norm > 0:
+        vec = vec / norm
+    return vec.astype(np.float32).tolist()
+
+
+def _cosine(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b) or not a:
+        return 0.0
+    return float(np.dot(np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)))
+
+
+def _downscale_for_verify(data: bytes, max_side: int = 512) -> bytes:
+    """发送核验后端前将图片等比压到长边 <= 512 像素。"""
+    try:
+        with PillowImage.open(BytesIO(data)) as raw:
+            img = ImageOps.exif_transpose(raw).convert("RGB")
+            w, h = img.size
+            if max(w, h) <= max_side:
+                return data
+            if w >= h:
+                nw, nh = max_side, max(1, round(h * max_side / w))
+            else:
+                nw, nh = max(1, round(w * max_side / h)), max_side
+            resized = img.resize((nw, nh), PillowImage.Resampling.LANCZOS)
+            buf = BytesIO()
+            resized.save(buf, format="JPEG", quality=90)
+            return buf.getvalue()
+    except Exception:
+        return data
+
+
+def _three_views(data: bytes) -> list[bytes]:
+    """生成全图、中心 70%、中心 50% 三个视角的图片字节。"""
+    views = [data]
+    try:
+        with PillowImage.open(BytesIO(data)) as raw:
+            img = ImageOps.exif_transpose(raw).convert("RGB")
+            w, h = img.size
+            for ratio in (0.7, 0.5):
+                cw = max(1, round(w * ratio))
+                ch = max(1, round(h * ratio))
+                left = max(0, (w - cw) // 2)
+                top = max(0, (h - ch) // 2)
+                crop = img.crop((left, top, left + cw, top + ch))
+                buf = BytesIO()
+                crop.save(buf, format="JPEG", quality=92)
+                views.append(buf.getvalue())
+    except Exception:
+        while len(views) < 3:
+            views.append(data)
+    return views
+
+
+def _to_data_uri(data: bytes) -> str:
+    try:
+        with PillowImage.open(BytesIO(data)) as raw:
+            fmt = (raw.format or "").upper()
+            if fmt in {"JPEG", "PNG", "WEBP", "BMP"}:
+                mime = f"image/{fmt.lower()}"
+                encoded = base64.b64encode(data).decode("ascii")
+                return f"data:{mime};base64,{encoded}"
+            img = ImageOps.exif_transpose(raw).convert("RGB")
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=92)
+            encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+            return f"data:image/jpeg;base64,{encoded}"
+    except Exception:
+        encoded = base64.b64encode(data).decode("ascii")
+        return f"data:image/jpeg;base64,{encoded}"
 
 
 class ImageFetcher:
@@ -166,14 +248,11 @@ class ImageFetcher:
             return None
         return await self.fetch_image(og_url)
 
-    async def fetch_hit_image(self, hit, *, prefer_original: bool) -> bytes | None:
-        """按优先级获取候选图字节：prefer_original=True 用于核验（原图优先），False 用于展示兜底。"""
-        if getattr(hit, "preview_bytes", None):
-            return hit.preview_bytes
+    async def fetch_verify_image(self, hit) -> bytes | None:
+        """核验取图：只取缩略图级尺寸（缩略图优先，无缩略图时依次试直链与 og:image）。"""
         direct = getattr(hit, "image_url", None) or (hit.url if is_direct_image_url(hit.url) else None)
         thumb = getattr(hit, "thumbnail", None)
-        order = (direct, thumb) if prefer_original else (thumb, direct)
-        for url in dict.fromkeys(u for u in order if u):
+        for url in dict.fromkeys(u for u in (thumb, direct) if u):
             data = await self.fetch_image(url)
             if data:
                 return data
@@ -181,60 +260,387 @@ class ImageFetcher:
             return await self.fetch_og_image(hit.url)
         return None
 
+    async def fetch_display_image(self, hit, *, search_id: str = "", engine_id: str = "") -> bytes | None:
+        """展示取图：独立走大图链（原图直链 → 页面 og:image → 缩略图兜底并记日志）。"""
+        if getattr(hit, "preview_bytes", None):
+            return hit.preview_bytes
+        direct = getattr(hit, "image_url", None) or (hit.url if is_direct_image_url(hit.url) else None)
+        if direct:
+            data = await self.fetch_image(direct)
+            if data:
+                return data
+        if hit.url and hit.url.startswith(("http://", "https://")) and not is_direct_image_url(hit.url):
+            data = await self.fetch_og_image(hit.url)
+            if data:
+                return data
+        thumb = getattr(hit, "thumbnail", None)
+        if thumb:
+            data = await self.fetch_image(thumb)
+            if data:
+                logger.info(
+                    "搜图 %s stage=display_image engine=%s source=thumbnail_fallback",
+                    search_id, engine_id,
+                )
+                return data
+        return None
 
-async def verify_hit(
-    hit,
-    *,
-    query_hash: int | None,
-    threshold: float,
-    fetcher: ImageFetcher,
-    search_id: str,
-    engine_id: str,
-):
-    """对单条候选做同图 dHash 核验并缓存下载字节；保留已有元信息核验结果。"""
-    started = monotonic()
-    meta_ok = bool(hit.verified_source)
-    data = await fetcher.fetch_hit_image(hit, prefer_original=True)
-    hash_sim: float | None = None
-    if data and query_hash is not None:
-        cand_hash = await compute_dhash(data)
-        if cand_hash is not None:
-            hash_sim = dhash_similarity(query_hash, cand_hash)
-    hash_ok = hash_sim is not None and hash_sim >= threshold
-    confirmed = meta_ok or hash_ok
+    async def fetch_hit_image(self, hit, *, prefer_original: bool) -> bytes | None:
+        if prefer_original:
+            return await self.fetch_verify_image(hit)
+        return await self.fetch_display_image(hit)
 
-    if confirmed:
-        if hash_ok and not meta_ok:
-            match_level = "exact"
-            match_basis = f"哈希核验 {hash_sim:.1%}"
-        elif meta_ok and hash_ok:
-            match_level = "exact"
-            match_basis = f"{hit.match_basis} / 哈希 {hash_sim:.1%}" if hit.match_basis else f"哈希核验 {hash_sim:.1%}"
+
+@dataclass(frozen=True)
+class VerifyConfig:
+    api_key: str = ""
+    api_url: str = _DEFAULT_API_URL
+    api_model: str = "tongyi-embedding-vision-flash"
+    api_confirmed: float = 0.67
+    api_gray: float = 0.58
+    local_model_path: str = "models/dinov2-small.onnx"
+    local_confirmed: float = 0.88
+    local_gray: float = 0.78
+    top_k: int = 3
+    plugin_data_dir: Path | None = None
+
+
+class LocalDINOv2Backend:
+    """本地 ONNX Runtime DINOv2-S 向量后端。"""
+
+    name = "local"
+
+    def __init__(self, model_path: str, plugin_data_dir: Path | None = None):
+        self._raw_path = model_path
+        self._data_dir = plugin_data_dir
+        self._session = None
+        self._input_name = ""
+        self._failed = False
+        self._lock = asyncio.Lock()
+
+    def _resolve_path(self) -> Path:
+        candidate = Path(self._raw_path)
+        if candidate.is_absolute():
+            return candidate
+        if self._data_dir is not None:
+            return self._data_dir / candidate
+        return Path(__file__).resolve().parent.parent / candidate
+
+    def _load_sync(self):
+        import onnxruntime as ort
+
+        path = self._resolve_path()
+        if not path.is_file():
+            raise FileNotFoundError(f"model not found: {path.name}")
+        session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        input_name = session.get_inputs()[0].name
+        return session, input_name
+
+    async def _ensure_loaded(self) -> bool:
+        if self._session is not None:
+            return True
+        if self._failed:
+            return False
+        async with self._lock:
+            if self._session is not None:
+                return True
+            if self._failed:
+                return False
+            try:
+                self._session, self._input_name = await asyncio.to_thread(self._load_sync)
+                return True
+            except Exception as exc:
+                self._failed = True
+                logger.warning("本地 DINOv2 模型不可用（%s）", type(exc).__name__)
+                return False
+
+    def _infer_sync(self, images: list[bytes]) -> list[list[float]]:
+        arrays = []
+        for data in images:
+            with PillowImage.open(BytesIO(data)) as raw:
+                img = ImageOps.exif_transpose(raw).convert("RGB").resize(
+                    (224, 224), PillowImage.Resampling.BICUBIC,
+                )
+            arr = np.asarray(img, dtype=np.float32) / 255.0
+            arr = np.transpose(arr, (2, 0, 1))
+            arrays.append(arr)
+        batch = np.stack(arrays, axis=0)
+        batch = (batch - _IMAGENET_MEAN) / _IMAGENET_STD
+        output = self._session.run(None, {self._input_name: batch})[0]
+        if output.ndim == 3:
+            vectors = output[:, 0, :]
         else:
-            match_level = hit.match_level if hit.match_level != "unverified" else "exact"
-            match_basis = hit.match_basis
-    else:
-        match_level = "suspected"
-        if hash_sim is not None:
-            match_basis = f"哈希 {hash_sim:.1%}"
-        else:
-            match_basis = hit.match_basis
+            vectors = output
+        return [_l2_normalize(vectors[i]) for i in range(len(images))]
 
-    logger.info(
-        "搜图 %s stage=verify engine=%s hash_sim=%s confirmed=%s meta=%s image=%s elapsed_ms=%.0f",
-        search_id,
-        engine_id,
-        f"{hash_sim:.4f}" if hash_sim is not None else "none",
-        "true" if confirmed else "false",
-        "true" if meta_ok else "false",
-        "ok" if data else "none",
-        (monotonic() - started) * 1000,
-    )
-    return replace(
-        hit,
-        hash_similarity=hash_sim,
-        confirmed=confirmed,
-        preview_bytes=data,
-        match_level=match_level,
-        match_basis=match_basis,
-    )
+    async def embed_batch(self, images: list[bytes]) -> list[list[float]]:
+        if not images:
+            return []
+        if not await self._ensure_loaded():
+            raise RuntimeError("local_model_unavailable")
+        return await asyncio.to_thread(self._infer_sync, images)
+
+
+class ApiEmbeddingBackend:
+    """DashScope Multimodal-Embedding 向量 API 后端。"""
+
+    def __init__(self, api_key: str, api_url: str, model: str):
+        self._api_key = api_key.strip()
+        self._api_url = api_url.strip()
+        self._model = model.strip() or "tongyi-embedding-vision-flash"
+
+    @property
+    def name(self) -> str:
+        return f"api:{self._model}"
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._api_key and self._api_url)
+
+    async def embed_batch(self, images: list[bytes]) -> list[list[float]]:
+        if not images:
+            return []
+        if not self.enabled:
+            raise RuntimeError("api_not_configured")
+        contents = [{"image": _to_data_uri(data)} for data in images]
+        payload = {"model": self._model, "input": {"contents": contents}}
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        async with asyncio.timeout(API_TIMEOUT_SECONDS):
+            async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+                response = await client.post(self._api_url, json=payload, headers=headers)
+                response.raise_for_status()
+                body = response.json()
+        embeddings = (body.get("output") or {}).get("embeddings")
+        if not isinstance(embeddings, list) or len(embeddings) != len(images):
+            raise ValueError("invalid_embedding_response")
+        ordered = sorted(embeddings, key=lambda item: item.get("index", 0))
+        result = []
+        for item in ordered:
+            vec = item.get("embedding")
+            if not isinstance(vec, list) or not vec:
+                raise ValueError("empty_embedding")
+            result.append(_l2_normalize(np.asarray(vec, dtype=np.float32)))
+        return result
+
+
+class CandidateVerifier:
+    """单次搜图会话共用的候选核验器：原图向量每轮仅算一次、两段式裁剪打分、API 主/本地备。"""
+
+    def __init__(
+        self,
+        config: VerifyConfig,
+        fetcher: ImageFetcher,
+        query_bytes: bytes | None = None,
+        *,
+        api_backend: object | None = None,
+        local_backend: object | None = None,
+    ):
+        self.config = config
+        self.fetcher = fetcher
+        self._query_bytes = query_bytes
+        self._api = api_backend if api_backend is not None else ApiEmbeddingBackend(
+            config.api_key, config.api_url, config.api_model,
+        )
+        self._local = local_backend if local_backend is not None else LocalDINOv2Backend(
+            config.local_model_path, config.plugin_data_dir,
+        )
+        self._query_full: dict[str, list[float]] = {}
+        self._query_multi: dict[str, list[list[float]]] = {}
+        self._query_locks: dict[str, asyncio.Lock] = {}
+
+    def _lock_for(self, key: str) -> asyncio.Lock:
+        lock = self._query_locks.get(key)
+        if lock is None:
+            lock = self._query_locks[key] = asyncio.Lock()
+        return lock
+
+    async def embed_local_single(self, data: bytes) -> list[float] | None:
+        try:
+            vectors = await self._local.embed_batch([data])
+            return vectors[0] if vectors else None
+        except Exception:
+            return None
+
+    async def _get_query_full(self, backend: object, name: str) -> list[float]:
+        if name in self._query_full:
+            return self._query_full[name]
+        async with self._lock_for(f"full:{name}"):
+            if name not in self._query_full:
+                if not self._query_bytes:
+                    raise RuntimeError("missing_query_bytes")
+                scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
+                vecs = await backend.embed_batch([scaled])
+                self._query_full[name] = vecs[0]
+            return self._query_full[name]
+
+    async def _get_query_multi(self, backend: object, name: str) -> list[list[float]]:
+        if name in self._query_multi:
+            return self._query_multi[name]
+        async with self._lock_for(f"multi:{name}"):
+            if name not in self._query_multi:
+                if not self._query_bytes:
+                    raise RuntimeError("missing_query_bytes")
+                scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
+                views = await asyncio.to_thread(_three_views, scaled)
+                self._query_multi[name] = await backend.embed_batch(views)
+            return self._query_multi[name]
+
+    def _thresholds(self, is_api: bool) -> tuple[float, float]:
+        if is_api:
+            return self.config.api_confirmed, self.config.api_gray
+        return self.config.local_confirmed, self.config.local_gray
+
+    async def _score_with_backend(
+        self,
+        backend: object,
+        is_api: bool,
+        cand_images: list[bytes],
+    ) -> list[tuple[float, str, str]]:
+        """返回每个候选的 (final_score, tier, verdict)。"""
+        name = getattr(backend, "name", "api" if is_api else "local")
+        confirmed_th, gray_th = self._thresholds(is_api)
+        q_full = await self._get_query_full(backend, name)
+        c_fulls = await backend.embed_batch(cand_images)
+
+        outcomes: list[tuple[float, str, str]] = []
+        gray_indices: list[int] = []
+        for idx, c_full in enumerate(c_fulls):
+            score = _cosine(q_full, c_full)
+            if score >= confirmed_th:
+                outcomes.append((score, "full", "confirmed"))
+            elif score >= gray_th:
+                outcomes.append((score, "full", "gray"))
+                gray_indices.append(idx)
+            else:
+                outcomes.append((score, "full", "no"))
+
+        if gray_indices:
+            q_views = await self._get_query_multi(backend, name)
+            crop_batches = await asyncio.to_thread(
+                lambda: [view for idx in gray_indices for view in _three_views(cand_images[idx])],
+            )
+            c_view_vecs = await backend.embed_batch(crop_batches)
+            for pos, idx in enumerate(gray_indices):
+                c_views = c_view_vecs[pos * 3 : (pos + 1) * 3]
+                best_multi = max(_cosine(qv, cv) for qv in q_views for cv in c_views)
+                final_score = max(outcomes[idx][0], best_multi)
+                if final_score >= confirmed_th:
+                    outcomes[idx] = (final_score, "multi", "confirmed")
+                elif final_score >= gray_th:
+                    outcomes[idx] = (final_score, "multi", "gray")
+                else:
+                    outcomes[idx] = (final_score, "multi", "no")
+        return outcomes
+
+    async def verify_hits(
+        self,
+        engine_id: str,
+        hits: Sequence,
+        *,
+        search_id: str = "",
+    ) -> list:
+        """核验每个引擎的前 K 名候选，缓存下载字节并写 stage=verify 日志。"""
+        top_k = max(1, self.config.top_k)
+        head = list(hits[:top_k])
+        tail = list(hits[top_k:])
+        if not head:
+            return []
+
+        started = monotonic()
+        downloaded = await asyncio.gather(
+            *(self.fetcher.fetch_verify_image(hit) for hit in head),
+        )
+        valid_pairs: list[tuple[int, bytes]] = []
+        for idx, data in enumerate(downloaded):
+            if data:
+                valid_pairs.append((idx, await asyncio.to_thread(_downscale_for_verify, data, 512)))
+
+        backend_name = "none"
+        scored: dict[int, tuple[float, str, str]] = {}
+        if valid_pairs and self._query_bytes:
+            cand_images = [data for _, data in valid_pairs]
+            api_enabled = getattr(self._api, "enabled", True) if self._api is not None else False
+            if api_enabled:
+                try:
+                    results = await self._score_with_backend(self._api, True, cand_images)
+                    backend_name = getattr(self._api, "name", "api")
+                    for (idx, _), outcome in zip(valid_pairs, results):
+                        scored[idx] = outcome
+                except Exception as exc:
+                    logger.warning(
+                        "搜图 %s stage=verify_fallback engine=%s from=%s to=local reason=%s",
+                        search_id, engine_id, getattr(self._api, "name", "api"), type(exc).__name__,
+                    )
+            if not scored and self._local is not None:
+                try:
+                    results = await self._score_with_backend(self._local, False, cand_images)
+                    backend_name = getattr(self._local, "name", "local")
+                    for (idx, _), outcome in zip(valid_pairs, results):
+                        scored[idx] = outcome
+                except Exception as exc:
+                    logger.warning(
+                        "搜图 %s stage=verify_unavailable engine=%s reason=%s",
+                        search_id, engine_id, type(exc).__name__,
+                    )
+
+        elapsed_ms = (monotonic() - started) * 1000
+        updated = []
+        for idx, hit in enumerate(head):
+            data = downloaded[idx]
+            meta_ok = bool(hit.verified_source)
+            if idx in scored:
+                score, tier, verdict = scored[idx]
+                used_backend = backend_name
+            else:
+                score, tier, verdict = None, "none", "unverifiable"
+                used_backend = "none"
+
+            confirmed = meta_ok or verdict == "confirmed"
+            effective_verdict = "confirmed" if confirmed else verdict
+            if confirmed:
+                if verdict == "confirmed" and meta_ok and score is not None:
+                    match_level = "exact"
+                    match_basis = f"{hit.match_basis} / 核验 {score:.1%}" if hit.match_basis else f"核验 {score:.1%}"
+                elif verdict == "confirmed" and score is not None:
+                    match_level = "exact"
+                    match_basis = f"核验 {score:.1%}"
+                else:
+                    match_level = hit.match_level if hit.match_level != "unverified" else "exact"
+                    match_basis = hit.match_basis
+            elif verdict == "gray" and score is not None:
+                match_level = "suspected"
+                match_basis = f"高度疑似 {score:.1%}"
+            elif verdict == "no" and score is not None:
+                match_level = "suspected"
+                match_basis = f"核验 {score:.1%}"
+            else:
+                match_level = "unverifiable"
+                match_basis = hit.match_basis or "未能核验"
+
+            logger.info(
+                "搜图 %s stage=verify engine=%s rank=%d backend=%s score=%s tier=%s verdict=%s meta=%s elapsed_ms=%.0f",
+                search_id,
+                engine_id,
+                idx + 1,
+                used_backend,
+                f"{score:.4f}" if score is not None else "none",
+                tier,
+                effective_verdict,
+                "true" if meta_ok else "false",
+                elapsed_ms,
+            )
+            updated.append(
+                replace(
+                    hit,
+                    verify_score=score,
+                    verify_status=effective_verdict,
+                    verify_backend=used_backend,
+                    verify_tier=tier,
+                    confirmed=confirmed,
+                    match_level=match_level,
+                    match_basis=match_basis,
+                )
+            )
+        return updated + tail

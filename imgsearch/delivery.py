@@ -3,6 +3,7 @@
 import asyncio
 from collections.abc import Awaitable, Callable
 from time import monotonic
+from urllib.parse import urlsplit
 
 from aiocqhttp.exceptions import ActionFailed, ApiNotAvailable, HttpFailed
 from astrbot.api import logger
@@ -17,73 +18,165 @@ from .verify import ImageFetcher
 MAX_HITS_PER_ENGINE = 3
 
 
-def _summary(results: list[EngineResult]) -> str:
-    source = next(
-        (hit for result in results for hit in result.hits if is_confirmed(hit)), None
+def _best_confirmed(results: list[EngineResult]) -> tuple[EngineResult, SearchHit] | None:
+    candidates = [
+        (result, hit)
+        for result in results
+        for hit in result.hits
+        if is_confirmed(hit)
+    ]
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda item: (
+            item[1].verify_score if item[1].verify_score is not None else -1.0,
+            item[1].similarity if item[1].similarity is not None else -1.0,
+        ),
     )
-    if source:
-        return f"来源：{source.title}\n{source.url}"
+
+
+def _best_gray(results: list[EngineResult]) -> tuple[EngineResult, SearchHit] | None:
+    candidates = [
+        (result, hit)
+        for result in results
+        for hit in result.hits
+        if hit.verify_status == "gray"
+    ]
+    if not candidates:
+        return None
+    return max(
+        candidates,
+        key=lambda item: item[1].verify_score if item[1].verify_score is not None else -1.0,
+    )
+
+
+def _has_unverifiable(results: list[EngineResult]) -> bool:
+    return any(hit.verify_status == "unverifiable" for result in results for hit in result.hits)
+
+
+def _summary(results: list[EngineResult]) -> str:
+    if confirmed := _best_confirmed(results):
+        result, hit = confirmed
+        host = urlsplit(hit.url).hostname or ""
+        where = f"{result.engine.name}（{host}）" if host else result.engine.name
+        lines = [f"已确认来源：{where}"]
+        work = hit.work or hit.title
+        if work:
+            lines.append(f"作品：{work}")
+        if hit.author:
+            lines.append(f"作者/画师：{hit.author}")
+        if hit.character:
+            lines.append(f"角色：{hit.character}")
+        lines.append(f"来源：{hit.url}")
+        return "\n".join(lines)
+
+    if gray := _best_gray(results):
+        result, hit = gray
+        score = f"（核验分 {hit.verify_score:.1%}）" if hit.verify_score is not None else ""
+        lines = [
+            "找到高度疑似结果，可能为裁剪或改图版本",
+            f"候选：{result.engine.name} · {hit.title}{score}",
+            f"来源：{hit.url}",
+        ]
+        if _has_unverifiable(results):
+            lines.append("部分候选未能完成图像核验。")
+        return "\n".join(lines)
+
     if results and all(result.error or result.unfinished for result in results):
-        return "本轮未能完成搜索。"
-    if any(result.unfinished for result in results):
-        return "已完成的引擎暂无确认匹配，部分引擎未完成。"
-    return "已查完全部引擎，没有找到这张图"
-
-
-def _effective_score(hit: SearchHit) -> float | None:
-    return hit.similarity if hit.similarity is not None else hit.hash_similarity
-
-
-def _score_text(hit: SearchHit) -> str:
-    if hit.similarity is not None:
-        return f"{hit.similarity:.1%}"
-    if hit.hash_similarity is not None:
-        return f"{hit.hash_similarity:.1%}（哈希）"
-    return "无分数"
+        base = "本轮未能完成搜索。"
+    elif any(result.unfinished for result in results):
+        base = "已完成的引擎暂无确认匹配，部分引擎未完成。"
+    else:
+        base = "已查完全部引擎，没有找到这张图"
+    if _has_unverifiable(results):
+        return f"{base}\n部分候选未能完成图像核验。"
+    return base
 
 
 def _top_hits(result: EngineResult) -> list[SearchHit]:
-    # 引擎自带分数优先；无分数的引擎用哈希相似度；两者皆无保持引擎原序并靠后。
-    ordered = sorted(
-        result.hits,
-        key=lambda hit: (1, score) if (score := _effective_score(hit)) is not None else (0, 0.0),
-        reverse=True,
-    )
+    # 引擎内部：已核验候选按核验分降序排在最前；未核验候选若有引擎分按引擎分降序，无分保持原序。
+    def _key(hit: SearchHit) -> tuple[int, float]:
+        if hit.verify_score is not None:
+            return (2, hit.verify_score)
+        if hit.similarity is not None:
+            return (1, hit.similarity)
+        return (0, 0.0)
+
+    ordered = sorted(result.hits, key=_key, reverse=True)
     return ordered[:MAX_HITS_PER_ENGINE]
+
+
+def _engine_sort_key(result: EngineResult) -> tuple[int, float]:
+    if result.hits:
+        v_scores = [hit.verify_score for hit in result.hits if hit.verify_score is not None]
+        if v_scores:
+            return (3, max(v_scores))
+        e_scores = [hit.similarity for hit in result.hits if hit.similarity is not None]
+        if e_scores:
+            return (2, max(e_scores))
+    if not result.error and not result.unfinished:
+        return (1, 0.0)
+    return (0, 0.0)
+
+
+def order_results(results: list[EngineResult]) -> list[EngineResult]:
+    return sorted(results, key=_engine_sort_key, reverse=True)
+
+
+def _score_text(hit: SearchHit) -> str:
+    if hit.verify_score is not None:
+        return f"核验分 {hit.verify_score:.1%}"
+    if hit.similarity is not None:
+        return f"{hit.similarity:.1%}"
+    return "无分数"
 
 
 def _match_label(hit: SearchHit) -> str:
     if is_confirmed(hit):
         level = "画面匹配"
+    elif hit.verify_status == "unverifiable":
+        level = "未能核验"
     else:
         level = "疑似"
-    basis = f"（{hit.match_basis}）" if hit.match_basis else ""
+    basis = f"（{hit.match_basis}）" if hit.match_basis and hit.match_basis != "未能核验" else ""
     return f"匹配：{level}{basis}"
 
 
-def _engine_block(result: EngineResult, *, image_failed: bool = False) -> tuple[str, SearchHit | None]:
-    """返回单个引擎的文本（首条完整展示、其余只给网址）和排名第一的候选条目。"""
+def _engine_block_parts(
+    result: EngineResult, *, image_failed: bool = False
+) -> tuple[str, str, SearchHit | None]:
+    """返回 (首条文案, 其余文案, 首条候选)，便于将图片紧跟第一条链接之后。"""
     name = result.engine.name
     if result.unfinished:
-        return f"{name}\n本轮未完成（达到搜索截止时间）", None
+        return f"{name}\n本轮未完成（达到搜索截止时间）", "", None
     if result.error:
-        return f"{name}\n失败：{result.error}", None
+        return f"{name}\n失败：{result.error}", "", None
     if not result.hits:
-        return f"{name}\n无匹配", None
+        return f"{name}\n无匹配", "", None
     top, *rest = _top_hits(result)
-    lines = [name, top.title, top.url, f"相似度：{_score_text(top)}", _match_label(top)]
+    head_lines = [name, top.title, top.url, f"相似度：{_score_text(top)}", _match_label(top)]
     if image_failed:
-        lines.append("图片获取失败")
-    lines.extend(f"{hit.url}\n{_match_label(hit)}" for hit in rest)
-    return "\n".join(lines), top
+        head_lines.append("图片获取失败")
+    tail_lines = []
+    for hit in rest:
+        score = f"（{_score_text(hit)}）" if (hit.verify_score is not None or hit.similarity is not None) else ""
+        tail_lines.append(f"{hit.url}{score}\n{_match_label(hit)}")
+    return "\n".join(head_lines), "\n".join(tail_lines), top
+
+
+def _join_block(head: str, tail: str) -> str:
+    return f"{head}\n{tail}" if tail else head
 
 
 def result_lines(results: list[EngineResult], *, image_failed: list[bool] | None = None) -> list[str]:
-    flags = image_failed if image_failed is not None else [False] * len(results)
-    return [_summary(results)] + [
-        _engine_block(result, image_failed=failed)[0]
-        for result, failed in zip(results, flags)
-    ]
+    ordered = order_results(results)
+    flags = image_failed if image_failed is not None else [False] * len(ordered)
+    blocks = []
+    for result, failed in zip(ordered, flags):
+        head, tail, _ = _engine_block_parts(result, image_failed=failed)
+        blocks.append(_join_block(head, tail))
+    return [_summary(ordered)] + blocks
 
 
 async def _resolve_images(
@@ -101,14 +194,16 @@ async def _resolve_images(
         fetcher = ImageFetcher(fetch_fn=fetch_image)
 
     pending: dict[asyncio.Task[bytes | None], int] = {}
-    for idx, top in enumerate(tops):
+    for idx, (result, top) in enumerate(zip(results, tops)):
         if top is None:
             continue
         if top.preview_bytes:
             images[idx] = top.preview_bytes
             continue
         if fetcher is not None:
-            pending[asyncio.create_task(fetcher.fetch_hit_image(top, prefer_original=False))] = idx
+            pending[asyncio.create_task(
+                fetcher.fetch_display_image(top, search_id=search_id, engine_id=result.engine.id)
+            )] = idx
 
     if pending:
         try:
@@ -134,29 +229,36 @@ async def send_results(
     image_fetcher: ImageFetcher | None = None,
     search_id: str = "",
 ) -> None:
-    tops = [_engine_block(result)[1] for result in results]
+    ordered = order_results(results)
+    tops = [_engine_block_parts(result)[2] for result in ordered]
     images = await _resolve_images(
-        results, tops, fetch_image=fetch_image, image_fetcher=image_fetcher, search_id=search_id,
+        ordered, tops, fetch_image=fetch_image, image_fetcher=image_fetcher, search_id=search_id,
     )
     image_failed = [top is not None and data is None for top, data in zip(tops, images)]
-    blocks = [_engine_block(result, image_failed=failed)[0] for result, failed in zip(results, image_failed)]
-    summary = _summary(results)
+    parts = [_engine_block_parts(result, image_failed=failed) for result, failed in zip(ordered, image_failed)]
+    summary = _summary(ordered)
 
     if isinstance(event, AiocqhttpMessageEvent):
         started = monotonic()
         nodes = [Node(
             content=[Plain(summary)], name="以图搜图", uin=event.get_self_id(),
         )]
-        for text, data in zip(blocks, images):
-            content = [Plain(text)]
+        for (head, tail, _), data in zip(parts, images):
             if data:
-                # 首条结果直接展示图片，不用点进网址也能看到图。
-                content.append(Image.fromBytes(data))
+                # 第一条图片紧跟其链接之后，再接其余候选链接。
+                content = [Plain(head), Image.fromBytes(data)]
+                if tail:
+                    content.append(Plain(tail))
+            else:
+                content = [Plain(_join_block(head, tail))]
             nodes.append(Node(content=content, name="以图搜图", uin=event.get_self_id()))
         log_stage(search_id, "forward_build", started)
         for with_images in (True, False) if any(images) else (False,):
             if not with_images:
-                nodes = [Node(content=[node.content[0]], name=node.name, uin=node.uin) for node in nodes]
+                nodes = [
+                    Node(content=[Plain(_join_block(head, tail))], name="以图搜图", uin=event.get_self_id())
+                    for head, tail in [(summary, "")] + [(h, t) for h, t, _ in parts]
+                ]
             outcome = "failed"
             started = monotonic()
             try:
@@ -175,6 +277,7 @@ async def send_results(
                 log_stage(search_id, "forward_send" if with_images else "text_forward_send", started, outcome)
 
     started = monotonic()
+    blocks = [_join_block(head, tail) for head, tail, _ in parts]
     components = [Plain("\n\n".join([summary, *blocks]))]
     for data in images:
         if data:

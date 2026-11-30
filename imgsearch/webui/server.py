@@ -260,7 +260,7 @@ class WebUI:
                 image = SearchImage(b"", "", "", image_url=url)
             else:
                 content = await request.read()
-                image, _ = await inspect_image(content, "测试图片")
+                image = await inspect_image(content, "测试图片")
         except web.HTTPRequestEntityTooLarge:
             summary = "测试图片不能超过 20 MiB。"
         except ImageError as exc:

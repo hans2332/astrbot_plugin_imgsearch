@@ -77,6 +77,7 @@ class TraceMoe:
                 verified_source=valid_id and score >= 0.92,
                 match_level="exact" if valid_id and score >= 0.92 else "unverified",
                 match_basis="TraceMoe 分数与 AniList 条目",
+                work=title,
             ))
         return hits
 

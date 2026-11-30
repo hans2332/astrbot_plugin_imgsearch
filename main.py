@@ -1,7 +1,9 @@
 """AstrBot 关键词和 LLM 搜图入口。"""
 
 import asyncio
+import hashlib
 import math
+from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
 
@@ -10,7 +12,7 @@ import httpx
 from astrbot.api import AstrBotConfig, ToolSet, llm_tool, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
 from astrbot.api.provider import ProviderRequest
-from astrbot.api.star import Context, Star
+from astrbot.api.star import Context, Star, StarTools
 from astrbot.core.star.star import star_map
 
 from .imgsearch.clients.animetrace import AnimeTrace
@@ -29,11 +31,11 @@ from .imgsearch.images import (
     ImageError,
     cache_file_attachment,
     find_attachment,
-    reference_hash,
+    reference_embedding,
     verified_image,
 )
 from .imgsearch.sessions import PendingImage, PendingSessions, SessionKey
-from .imgsearch.verify import ImageFetcher
+from .imgsearch.verify import CandidateVerifier, ImageFetcher, VerifyConfig
 from .imgsearch.webui.server import WebUI
 
 TOOL_NAME = "multi_engine_image_search"
@@ -68,7 +70,7 @@ class ImgSearchPlugin(Star):
         self.engines.register(SerpApi)
         self.sessions = PendingSessions()
         self.image_context = ImageContext()
-        self._direct_searched: dict[tuple[str, str, int], float] = {}
+        self._direct_searched: dict[tuple[str, str, str], float] = {}
         self.webui = WebUI(self.config, self.engines)
 
     async def initialize(self):
@@ -167,21 +169,56 @@ class ImgSearchPlugin(Star):
         for key in expired:
             del self._direct_searched[key]
 
-    def _mark_direct_searched(self, session_key: SessionKey, fingerprint: int) -> None:
+    def _plugin_data_dir(self) -> Path | None:
+        try:
+            return StarTools.get_data_dir("astrbot_plugin_imgsearch")
+        except Exception:
+            return None
+
+    def _verify_config(self) -> VerifyConfig:
+        return VerifyConfig(
+            api_key=str(self.config.get("verify_embedding_api_key", "") or ""),
+            api_url=str(
+                self.config.get(
+                    "verify_embedding_api_url",
+                    "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding",
+                )
+                or ""
+            ),
+            api_model=str(self.config.get("verify_embedding_model", "tongyi-embedding-vision-flash") or ""),
+            api_confirmed=self._number("verify_api_confirmed_threshold", 0.67, 0, 1),
+            api_gray=self._number("verify_api_gray_threshold", 0.58, 0, 1),
+            local_model_path=str(self.config.get("verify_local_model_path", "models/dinov2-small.onnx") or ""),
+            local_confirmed=self._number("verify_local_confirmed_threshold", 0.88, 0, 1),
+            local_gray=self._number("verify_local_gray_threshold", 0.78, 0, 1),
+            top_k=int(self._number("verify_top_k", 3, 1, 10)),
+            plugin_data_dir=self._plugin_data_dir(),
+        )
+
+    def _identity_threshold(self) -> float:
+        if "identity_threshold" in self.config:
+            return self._number("identity_threshold", 0.90, 0, 1)
+        return self._number("image_similarity_threshold", 0.90, 0, 1)
+
+    @staticmethod
+    def _image_digest(content: bytes) -> str:
+        return hashlib.sha256(content).hexdigest()
+
+    def _mark_direct_searched(self, session_key: SessionKey, digest: str) -> None:
         window = self._number("direct_trigger_dedup_seconds", 60, 0)
         if window <= 0:
             return
         now = monotonic()
         self._prune_direct_searched(now, window)
-        self._direct_searched[(session_key[0], session_key[1], fingerprint)] = now
+        self._direct_searched[(session_key[0], session_key[1], digest)] = now
 
-    def _was_direct_searched(self, session_key: SessionKey, fingerprint: int) -> bool:
+    def _was_direct_searched(self, session_key: SessionKey, digest: str) -> bool:
         window = self._number("direct_trigger_dedup_seconds", 60, 0)
         if window <= 0:
             return False
         now = monotonic()
         self._prune_direct_searched(now, window)
-        return (session_key[0], session_key[1], fingerprint) in self._direct_searched
+        return (session_key[0], session_key[1], digest) in self._direct_searched
 
     def _select_search_engines(self, message_str: str) -> tuple[list[Engine], bool]:
         enabled = {engine.id: engine for engine in self._enabled()}
@@ -237,21 +274,22 @@ class ImgSearchPlugin(Star):
             log_stage(search_id, "ack_send", started)
         proxy = self.config.get("proxy", "").strip() or None
         fetcher = ImageFetcher(proxy=proxy)
+        verifier = CandidateVerifier(self._verify_config(), fetcher)
         try:
             async with asyncio.timeout(None if prep_deadline is None else max(0, prep_deadline - monotonic())):
                 waiting = monotonic()
                 if reference:
                     try:
-                        fingerprint = await asyncio.shield(reference)
+                        ref_vec = await asyncio.shield(reference)
                     finally:
                         log_stage(search_id, "reference_wait", waiting, "finished")
                 else:
-                    fingerprint = await reference_hash(attachment, search_id)
+                    ref_vec = await reference_embedding(attachment, verifier, search_id)
                 image = await verified_image(
-                    attachment, fingerprint, self._number("image_similarity_threshold", 0.90, 0, 1), search_id
+                    attachment, ref_vec, self._identity_threshold(), verifier, search_id
                 )
                 if record_direct_dedup:
-                    self._mark_direct_searched(self._key(event), fingerprint)
+                    self._mark_direct_searched(self._key(event), self._image_digest(image.content))
         except ImageError as exc:
             await self._say(event, str(exc))
             log_stage(search_id, "total", started, "image_error")
@@ -260,6 +298,7 @@ class ImgSearchPlugin(Star):
             log_stage(search_id, "deadline", started, "image_preparation_timeout")
             results = [EngineResult(engine, unfinished=True) for engine in engines]
         else:
+            verifier._query_bytes = image.content
             results = await search_engines(
                 engines,
                 image,
@@ -274,9 +313,7 @@ class ImgSearchPlugin(Star):
                 image_host_key=str(self.config.get("imgbb_api_key", "") or ""),
                 search_id=search_id,
                 soft_deadline=soft_deadline,
-                verify_threshold=self._number("candidate_verify_threshold", 0.90, 0, 1),
-                query_hash=fingerprint,
-                image_fetcher=fetcher,
+                verifier=verifier,
             )
         await send_results(
             event, results, fetch_image=self._fetch_thumbnail, image_fetcher=fetcher, search_id=search_id,
@@ -348,7 +385,8 @@ class ImgSearchPlugin(Star):
                 await self._say(event, "请同时发送图片，或引用一条图片消息。")
                 return
             search_id = uuid4().hex[:12]
-            reference = asyncio.create_task(reference_hash(attachment, search_id))
+            verifier = CandidateVerifier(self._verify_config(), ImageFetcher())
+            reference = asyncio.create_task(reference_embedding(attachment, verifier, search_id))
             pending = PendingImage(attachment, reference, search_id)
             self.sessions.put(key, pending, self._number("session_timeout_seconds", 120, 0.001))
             try:
@@ -409,10 +447,11 @@ class ImgSearchPlugin(Star):
 
         if self._number("direct_trigger_dedup_seconds", 60, 0) > 0:
             try:
-                fingerprint = await reference_hash(attachment)
+                checked = await verified_image(attachment, None, self._identity_threshold())
+                digest = self._image_digest(checked.content)
             except ImageError:
-                fingerprint = None
-            if fingerprint is not None and self._was_direct_searched(self._key(event), fingerprint):
+                digest = ""
+            if digest and self._was_direct_searched(self._key(event), digest):
                 yield "该图已由插件直接发送搜索结果，无需重复搜索。"
                 return
 

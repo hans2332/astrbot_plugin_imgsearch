@@ -70,5 +70,5 @@ class AnimeTrace:
                 if box.get("not_confident") is True:
                     title += "（低置信度）"
                 # 角色识别没有可核验的原图链接，官网仅作为服务入口。
-                hits.append(SearchHit(title, "https://www.animetrace.com/"))
+                hits.append(SearchHit(title, "https://www.animetrace.com/", work=work, character=character))
         return hits

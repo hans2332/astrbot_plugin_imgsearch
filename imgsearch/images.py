@@ -14,7 +14,6 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent
 from astrbot.api.message_components import File, Image, Reply
 from PIL import Image as PillowImage
-from PIL import ImageOps
 
 from .diagnostics import log_stage
 from .engines import SearchImage
@@ -144,7 +143,7 @@ async def _read_image(value: str) -> bytes:
                 return bytes(content)
 
 
-def _inspect(content: bytes) -> tuple[int, str, str]:
+def _inspect(content: bytes) -> tuple[str, str]:
     if not 0 < len(content) <= MAX_IMAGE_BYTES:
         raise ValueError("图片内容大小不受支持")
     with PillowImage.open(BytesIO(content)) as image:
@@ -154,41 +153,27 @@ def _inspect(content: bytes) -> tuple[int, str, str]:
         media_type = PillowImage.MIME.get(image_format)
         if not media_type or not media_type.startswith("image/"):
             raise ValueError("图片格式不受支持")
-        pixels = list(ImageOps.exif_transpose(image).convert("L").resize(
-            (9, 8), PillowImage.Resampling.LANCZOS
-        ).getdata())
-    fingerprint = 0
-    for y in range(8):
-        for x in range(8):
-            index = y * 9 + x
-            fingerprint = (fingerprint << 1) | (pixels[index] > pixels[index + 1])
-    return fingerprint, media_type, image_format.lower()
+    return media_type, image_format.lower()
 
 
-def dhash_similarity(reference: int, candidate: int) -> float:
-    return 1 - (reference ^ candidate).bit_count() / 64
+def cosine_similarity(a: list[float], b: list[float]) -> float:
+    if len(a) != len(b) or not a:
+        return 0.0
+    return float(sum(x * y for x, y in zip(a, b)))
 
 
-async def compute_dhash(content: bytes) -> int | None:
+async def inspect_image(content: bytes, label: str) -> SearchImage:
     try:
-        fingerprint, _, _ = await asyncio.to_thread(_inspect, content)
-        return fingerprint
-    except (OSError, ValueError, PillowImage.DecompressionBombError):
-        return None
-
-
-async def inspect_image(content: bytes, label: str) -> tuple[SearchImage, int]:
-    try:
-        fingerprint, media_type, extension = await asyncio.to_thread(_inspect, content)
+        media_type, extension = await asyncio.to_thread(_inspect, content)
     except (OSError, ValueError, PillowImage.DecompressionBombError) as exc:
         logger.warning("%s解码失败（%s）", label, type(exc).__name__)
         raise ImageError(f"无法读取或解码{label}，请重新发送图片。") from None
-    return SearchImage(content, media_type, f"image.{extension}"), fingerprint
+    return SearchImage(content, media_type, f"image.{extension}")
 
 
 async def _load(
     value: str, label: str, search_id: str, stage: str, cached: bytes | None = None
-) -> tuple[SearchImage, int]:
+) -> SearchImage:
     started = monotonic()
     if cached is not None:
         content = cached
@@ -211,7 +196,7 @@ async def _load(
         outcome = "ok"
         return result
     finally:
-        log_stage(search_id, f"{stage}_decode_hash", started, outcome)
+        log_stage(search_id, f"{stage}_decode", started, outcome)
 
 
 async def cache_file_attachment(attachment: Attachment) -> Attachment | None:
@@ -231,23 +216,51 @@ async def cache_file_attachment(attachment: Attachment) -> Attachment | None:
     return None
 
 
-async def reference_hash(attachment: Attachment, search_id: str = "") -> int:
+async def reference_embedding(
+    attachment: Attachment, verifier: object | None = None, search_id: str = ""
+) -> list[float] | None:
     started = monotonic()
     try:
-        _, fingerprint = await _load(attachment.reference, "参考图片", search_id, "reference", attachment.content)
-        return fingerprint
+        ref_image = await _load(attachment.reference, "参考图片", search_id, "reference", attachment.content)
+        if verifier is None:
+            return None
+        embed_fn = getattr(verifier, "embed_local_single", None)
+        if embed_fn is None:
+            return None
+        vec = await embed_fn(ref_image.content)
+        if vec is None:
+            log_stage(search_id, "reference_embed", started, "unavailable")
+        return vec
     finally:
         log_stage(search_id, "reference_task", started, "finished")
 
 
-async def verified_image(attachment: Attachment, reference: int, threshold: float, search_id: str = "") -> SearchImage:
-    image, candidate = await _load(attachment.candidate, "待搜索图片", search_id, "candidate", attachment.content)
+async def verified_image(
+    attachment: Attachment,
+    reference: list[float] | None,
+    threshold: float,
+    verifier: object | None = None,
+    search_id: str = "",
+) -> SearchImage:
+    image = await _load(attachment.candidate, "待搜索图片", search_id, "candidate", attachment.content)
     started = monotonic()
-    similarity = 1 - (reference ^ candidate).bit_count() / 64
-    log_stage(search_id, "identity_check", started, "ok" if similarity >= threshold else "mismatch")
-    if similarity < threshold:
-        raise ImageError(
-            f"待搜索图片与参考图片不一致（{similarity:.1%}，阈值 {threshold:.1%}），请重新发送图片。"
+    embed_fn = getattr(verifier, "embed_local_single", None) if verifier is not None else None
+    cand_vec = await embed_fn(image.content) if (reference is not None and embed_fn is not None) else None
+    if reference is not None and cand_vec is not None:
+        similarity = cosine_similarity(reference, cand_vec)
+        outcome = "ok" if similarity >= threshold else "mismatch"
+        logger.info(
+            "搜图 %s stage=identity_check sim=%.4f threshold=%.2f elapsed_ms=%.0f outcome=%s",
+            search_id, similarity, threshold, (monotonic() - started) * 1000, outcome,
+        )
+        if similarity < threshold:
+            raise ImageError(
+                f"待搜索图片与参考图片不一致（{similarity:.1%}，阈值 {threshold:.1%}），请重新发送图片。"
+            )
+    else:
+        logger.info(
+            "搜图 %s stage=identity_check elapsed_ms=%.0f outcome=skipped_unavailable",
+            search_id, (monotonic() - started) * 1000,
         )
     # 待搜图为本地文件时，也可使用已与它比对过的附件地址；File 组件的临时下载链不直接交给引擎。
     image_url = None if attachment.from_file else next(
