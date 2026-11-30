@@ -5,9 +5,11 @@ import base64
 import importlib
 import json
 from pathlib import Path
+from unittest.mock import ANY, AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
+import pytest
 
 from engine_fixtures import IMAGE
 
@@ -35,11 +37,15 @@ class StubEngine:
         self.requires_image_url = False
         self.fail_on_url = fail_on_url
         self.slow = slow
-        self.seen_urls = []
+        self.seen_images = []
+
+    @property
+    def seen_urls(self):
+        return [image.image_url for image in self.seen_images]
 
     async def search(self, image, client, credentials, options=None):
         module = importlib.import_module(MODULE)
-        self.seen_urls.append(image.image_url)
+        self.seen_images.append(image)
         if self.slow:
             await asyncio.sleep(5)
         if self.fail_on_url and image.image_url:
@@ -77,32 +83,63 @@ def test_hosted_once_and_shared_with_url_engines(runtime, monkeypatch):
     assert all(result.error is None and result.hits for result in results)
 
 
-def test_no_hosting_without_key_or_when_disabled(runtime, monkeypatch):
+@pytest.mark.parametrize("source_url", [
+    SOURCE_URL,
+    "http://cdn.example/pic.png?signature=test",
+    "https://i.ibb.co.example/pic.png",
+    "https://[invalid",
+])
+def test_existing_source_url_is_rehosted_once(runtime, monkeypatch, source_url):
     module = importlib.import_module(MODULE)
-    calls = []
-    patch_transport(monkeypatch, imgbb_handler(calls))
-    image = module.SearchImage(IMAGE, "image/png", "fixture.png")
-    for key, enabled in ((IMGBB_KEY, False), ("", True)):
-        engine = StubEngine("urlstub", url_capable=True)
-        result, = asyncio.run(module.search_engines(
-            [engine], image, proxy=None, timeout=1,
-            credentials={}, image_host=enabled, image_host_key=key,
-        ))
-        assert result.error is None and engine.seen_urls == [None]
-    assert calls == []
+    upload = AsyncMock(return_value=HOSTED)
+    monkeypatch.setattr(module, "upload_imgbb", upload)
+    engines = [StubEngine("first", url_capable=True), StubEngine("second", url_capable=True)]
+    image = module.SearchImage(IMAGE, "image/png", "fixture.png", image_url=source_url)
+    results = asyncio.run(module.search_engines(
+        engines, image, proxy=None, timeout=1,
+        credentials={}, image_host=True, image_host_key=IMGBB_KEY,
+    ))
+    upload.assert_awaited_once_with(IMAGE, ANY, IMGBB_KEY)
+    assert all(engine.seen_urls == [HOSTED] for engine in engines)
+    assert all(result.error is None and result.hits for result in results)
 
 
-def test_existing_public_url_skips_hosting(runtime, monkeypatch):
+@pytest.mark.parametrize(("url", "content", "enabled", "key", "url_capable"), [
+    pytest.param(HOSTED, IMAGE, True, IMGBB_KEY, True, id="already-hosted"),
+    pytest.param(SOURCE_URL, IMAGE, False, IMGBB_KEY, True, id="disabled"),
+    pytest.param(SOURCE_URL, IMAGE, True, "", True, id="no-key"),
+    pytest.param(SOURCE_URL, IMAGE, True, IMGBB_KEY, False, id="file-only"),
+    pytest.param(SOURCE_URL, b"", True, IMGBB_KEY, True, id="empty-content"),
+])
+def test_skips_upload_and_keeps_original(runtime, monkeypatch, url, content, enabled, key, url_capable):
     module = importlib.import_module(MODULE)
-    calls = []
-    patch_transport(monkeypatch, imgbb_handler(calls))
+    upload = AsyncMock(return_value=HOSTED)
+    monkeypatch.setattr(module, "upload_imgbb", upload)
+    engine = StubEngine("stub", url_capable=url_capable)
+    image = module.SearchImage(content, "image/png", "fixture.png", image_url=url)
+    result, = asyncio.run(module.search_engines(
+        [engine], image, proxy=None, timeout=1,
+        credentials={}, image_host=enabled, image_host_key=key,
+    ))
+    upload.assert_not_called()
+    assert engine.seen_images == [image]
+    assert result.error is None and result.hits
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("upload failed")], ids=["empty-url", "exception"])
+def test_failed_upload_keeps_original(runtime, monkeypatch, error):
+    module = importlib.import_module(MODULE)
+    upload = AsyncMock(return_value="", side_effect=error)
+    monkeypatch.setattr(module, "upload_imgbb", upload)
     engine = StubEngine("urlstub", url_capable=True)
     image = module.SearchImage(IMAGE, "image/png", "fixture.png", image_url=SOURCE_URL)
     result, = asyncio.run(module.search_engines(
         [engine], image, proxy=None, timeout=1,
         credentials={}, image_host=True, image_host_key=IMGBB_KEY,
     ))
-    assert result.error is None and engine.seen_urls == [SOURCE_URL] and calls == []
+    upload.assert_awaited_once_with(IMAGE, ANY, IMGBB_KEY)
+    assert engine.seen_images == [image]
+    assert result.error is None and result.hits
 
 
 def test_url_failure_falls_back_to_upload(runtime, monkeypatch):
