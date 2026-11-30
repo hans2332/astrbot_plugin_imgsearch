@@ -157,6 +157,8 @@ def _score_text(hit: SearchHit) -> str:
 def _match_label(hit: SearchHit) -> str:
     if is_confirmed(hit):
         level = "画面匹配"
+    elif hit.verify_status == "no":
+        level = "核验未通过"
     elif hit.verify_status == "unverifiable":
         level = "未能核验"
     else:

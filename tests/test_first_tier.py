@@ -135,7 +135,7 @@ def test_registered_engines_use_the_existing_switches(runtime):
     ("saucenao", "测试插画", "https://www.pixiv.net/en/artworks/1234", 0.9525, True),
     ("tracemoe", "测试动画 · 第 3 集 · 00:01:05", "https://anilist.co/anime/1234", 0.97, True),
     ("iqdb", "IQDB 匹配 · danbooru.donmai.us", "https://danbooru.donmai.us/posts/123", 0.91, False),
-    ("animetrace", "测试作品 · 角色甲", "https://www.animetrace.com/", None, False),
+    ("animetrace", "测试作品 · 角色甲", "", None, False),
     ("ehentai", "测试画廊", "https://e-hentai.org/g/100/abcdef1234/", None, False),
 ])
 def test_search_hit(runtime, monkeypatch, engine_id, title, url, score, verified):
@@ -305,6 +305,8 @@ def test_saucenao_danbooru_pximg_source_restores_pixiv_and_hides_bare_url_title(
     ("https://example.com/anim.avif#v1", True),
     ("https://i.pximg.net/img-original/img/2021/09/27/18/24/30/93058774_p0", True),
     ("https://images-ng.pixai.art/images/stillThumb/57a4ee1a-a48f-49e1-9fb8-62a05b0df543", True),
+    ("https://images.steamusercontent.com/ugc/123456789/ABCDEF/", True),
+    ("https://steamuserimages-a.akamaihd.net/ugc/987654321/FEDCBA/", True),
     ("https://www.pixiv.net/artworks/93058774", False),
     ("https://www.pixai.art/artwork/123", False),
     ("https://danbooru.donmai.us/posts/4800001?q=image.jpg", False),

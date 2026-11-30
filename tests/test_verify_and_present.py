@@ -278,7 +278,7 @@ def test_conclusion_gray_state_and_unverifiable_and_inter_engine_ordering(runtim
         )
         unverif_hits = await verifier.verify_hits(
             "animetrace",
-            [engines.SearchHit("无法下载图", "https://animetrace.com/")],
+            [engines.SearchHit("无法下载图", "", work="作品X", character="角色Y")],
             search_id="p10g",
         )
         results = [
@@ -527,3 +527,28 @@ def test_delivery_never_outputs_file_urls_and_handles_empty_url_cleanly(runtime)
         assert "空链次条（核验分 70.0%）" in text_event.sent[0]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_match_label_four_verdict_tiers_and_animetrace_no_url(runtime):
+    engines = importlib.import_module(ENGINES_MOD)
+    delivery = importlib.import_module(DELIVERY_MOD)
+
+    h_confirmed = engines.SearchHit("图A", "https://a.example/1", verify_score=0.92, verify_status="confirmed", confirmed=True)
+    h_gray = engines.SearchHit("图B", "https://b.example/1", verify_score=0.82, verify_status="gray")
+    h_no = engines.SearchHit("图C", "https://c.example/1", verify_score=0.11, verify_status="no")
+    h_unverif = engines.SearchHit("作品Z · 角色W", "", verify_status="unverifiable")
+
+    assert delivery._match_label(h_confirmed) == "匹配：画面匹配"
+    assert delivery._match_label(h_gray) == "匹配：疑似"
+    assert delivery._match_label(h_no) == "匹配：核验未通过"
+    assert delivery._match_label(h_unverif) == "匹配：未能核验"
+
+    lines = delivery.result_lines([
+        engines.EngineResult(SimpleNamespace(id="yx", name="Yandex Images"), (h_no,)),
+        engines.EngineResult(SimpleNamespace(id="at", name="AnimeTrace"), (h_unverif,)),
+    ])
+    assert lines[0] == "已查完全部引擎，没有找到这张图\n部分候选未能完成图像核验。"
+    assert "匹配：核验未通过" in lines[1]
+    assert "animetrace.com" not in lines[2]
+    assert "作品Z · 角色W" in lines[2]
+    assert "匹配：未能核验" in lines[2]
