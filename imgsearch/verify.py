@@ -309,11 +309,11 @@ class VerifyConfig:
     api_key: str = ""
     api_url: str = _DEFAULT_API_URL
     api_model: str = "tongyi-embedding-vision-flash"
-    api_confirmed: float = 0.67
-    api_gray: float = 0.58
+    api_confirmed: float = 0.87
+    api_gray: float = 0.55
     local_model_path: str = "models/dinov2-small.onnx"
-    local_confirmed: float = 0.88
-    local_gray: float = 0.78
+    local_confirmed: float = 0.87
+    local_gray: float = 0.65
     top_k: int = 3
     plugin_data_dir: Path | None = None
 
