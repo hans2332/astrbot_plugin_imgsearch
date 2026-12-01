@@ -111,10 +111,11 @@ def _summary(results: list[EngineResult]) -> str:
             lines.append("部分候选未能完成图像核验。")
         return "\n".join(lines)
 
-    if results and all(result.error or result.unfinished for result in results):
+    unavailable = sum(bool(result.error or result.unfinished) for result in results)
+    if unavailable and unavailable == len(results):
         base = "本轮未能完成搜索。"
-    elif any(result.unfinished for result in results):
-        base = "已完成的引擎暂无确认匹配，部分引擎未完成。"
+    elif unavailable:
+        base = f"已完成搜索的引擎暂无确认匹配，另有 {unavailable} 个引擎未给出可用结果。"
     else:
         base = "已查完全部引擎，没有找到这张图"
     if _has_unverifiable(results):
