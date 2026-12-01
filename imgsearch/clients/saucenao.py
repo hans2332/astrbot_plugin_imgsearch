@@ -8,7 +8,7 @@ import httpx
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
 from .common import (
-    array, check_status, clean_text, image_part, is_image_file_url,
+    array, check_status, clean_text, image_part, is_media_file_url,
     json_object, similarity, web_url,
 )
 
@@ -92,10 +92,11 @@ class SauceNAO:
                 (art for item in links if (art := _pximg_artwork_url(item))), "",
             )
             pixiv_link = next((link for url in links if (link := _pixiv_work(url, data.get("pixiv_id")))), "")
-            page_links = [item for item in links if not is_image_file_url(item)]
+            page_links = [item for item in links if not is_media_file_url(item)]
             source_url = web_url(source_raw)
-            source_page = source_url if source_url and not is_image_file_url(source_url) else ""
+            source_page = source_url if source_url and not is_media_file_url(source_url) else ""
             url = pximg_artwork or pixiv_link or next(iter(page_links), "") or source_page
+            media = next((item for item in (source_url, *links) if is_media_file_url(item)), "")
             author = next(
                 (text for field in ("member_name", "author_name", "creator", "author")
                  if (text := clean_text(data.get(field)))),
@@ -118,6 +119,8 @@ class SauceNAO:
                 work=work,
                 author=author,
                 character=character,
+                image_url=media or None,
+                source_host=(urlsplit(media).hostname or "") if media and not url else "",
             ))
         return hits
 

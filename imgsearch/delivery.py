@@ -1,7 +1,9 @@
 """从结构化结果生成结论，并通过 OneBot 转发或普通文本发送。"""
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -11,7 +13,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.api.message_components import Image, Node, Nodes, Plain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
-from .clients.common import is_image_file_url
+from .clients.common import is_media_file_url, separate_media_source, web_url
 from .diagnostics import log_stage
 from .engines import EngineResult, SearchHit, is_confirmed
 from .verify import ImageFetcher
@@ -56,51 +58,55 @@ def _has_unverifiable(results: list[EngineResult]) -> bool:
     return any(hit.verify_status in {"", "unverifiable"} for result in results for hit in result.hits)
 
 
-def _safe_text(text: str, fallback: str = "") -> str:
-    return fallback if is_image_file_url(text) else text
+_TEXT_URL = re.compile(r"""https?://[^\s<>"'，。；、）】]+""", re.IGNORECASE)
 
 
-def _source_label(engine_name: str, url: str) -> str:
-    if not url:
-        return ""
-    if is_image_file_url(url):
-        host = urlsplit(url).hostname or ""
-        return f"来源站：{host}" if host else f"来源站：{engine_name}"
-    return url
+def _safe_text(text: str, hit: SearchHit, fallback: str = "") -> str:
+    def strip_media(match: re.Match[str]) -> str:
+        url = match[0].rstrip(".,;)]")
+        if url in (hit.image_url, hit.thumbnail) or is_media_file_url(url):
+            return match[0][len(url):]
+        return match[0]
+
+    return " ".join(_TEXT_URL.sub(strip_media, text).split()) or fallback
 
 
-def _summary_source_line(engine_name: str, url: str) -> str:
-    if url and not is_image_file_url(url):
-        return f"来源：{url}"
-    host = (urlsplit(url).hostname or "") if url else ""
-    return f"来源站：{host or engine_name}"
+def _source_label(hit: SearchHit, *, summary: bool = False) -> str:
+    url = web_url(hit.url)
+    if url and not is_media_file_url(url):
+        return f"来源：{url}" if summary else url
+    host = hit.source_host or (urlsplit(url).hostname if url else "")
+    return f"来源站：{host}" if host else ""
 
 
 def _summary(results: list[EngineResult]) -> str:
     if confirmed := _best_confirmed(results):
         result, hit = confirmed
-        host = urlsplit(hit.url).hostname or ""
+        url = web_url(hit.url)
+        host = (urlsplit(url).hostname if url else "") or hit.source_host
         where = f"{result.engine.name}（{host}）" if host else result.engine.name
         lines = [f"已确认来源：{where}"]
-        work = _safe_text(hit.work) or _safe_text(hit.title)
+        work = _safe_text(hit.work, hit) or _safe_text(hit.title, hit)
         if work:
             lines.append(f"作品：{work}")
-        if hit.author:
-            lines.append(f"作者/画师：{hit.author}")
-        if hit.character:
-            lines.append(f"角色：{hit.character}")
-        lines.append(_summary_source_line(result.engine.name, hit.url))
+        if author := _safe_text(hit.author, hit):
+            lines.append(f"作者/画师：{author}")
+        if character := _safe_text(hit.character, hit):
+            lines.append(f"角色：{character}")
+        if source := _source_label(hit, summary=True):
+            lines.append(source)
         return "\n".join(lines)
 
     if gray := _best_gray(results):
         result, hit = gray
         score = f"（核验分 {hit.verify_score:.1%}）" if hit.verify_score is not None else ""
-        title_text = _safe_text(hit.title, result.engine.name)
+        title_text = _safe_text(hit.title, hit, result.engine.name)
         lines = [
             "找到高度疑似结果，可能为裁剪或改图版本",
             f"候选：{result.engine.name} · {title_text}{score}",
-            _summary_source_line(result.engine.name, hit.url),
         ]
+        if source := _source_label(hit, summary=True):
+            lines.append(source)
         if _has_unverifiable(results):
             lines.append("部分候选未能完成图像核验。")
         return "\n".join(lines)
@@ -163,7 +169,8 @@ def _match_label(hit: SearchHit) -> str:
         level = "疑似"
     else:
         level = "未能核验"
-    basis = f"（{hit.match_basis}）" if hit.match_basis and hit.match_basis != "未能核验" else ""
+    safe_basis = _safe_text(hit.match_basis, hit)
+    basis = f"（{safe_basis}）" if safe_basis and safe_basis != "未能核验" else ""
     return f"匹配：{level}{basis}"
 
 
@@ -179,8 +186,8 @@ def _engine_block_parts(
     if not result.hits:
         return f"{name}\n无匹配", "", None
     top, *rest = _top_hits(result)
-    head_lines = [name, _safe_text(top.title, name)]
-    if link_line := _source_label(name, top.url):
+    head_lines = [name, _safe_text(top.title, top, name)]
+    if link_line := _source_label(top):
         head_lines.append(link_line)
     head_lines.extend([f"相似度：{_score_text(top)}", _match_label(top)])
     if image_failed:
@@ -188,10 +195,10 @@ def _engine_block_parts(
     tail_lines = []
     for hit in rest:
         score = f"（{_score_text(hit)}）" if (hit.verify_score is not None or hit.similarity is not None) else ""
-        if link_line := _source_label(name, hit.url):
+        if link_line := _source_label(hit):
             tail_lines.append(f"{link_line}{score}\n{_match_label(hit)}")
         else:
-            tail_lines.append(f"{_safe_text(hit.title, name)}{score}\n{_match_label(hit)}")
+            tail_lines.append(f"{_safe_text(hit.title, hit, name)}{score}\n{_match_label(hit)}")
     return "\n".join(head_lines), "\n".join(tail_lines), top
 
 
@@ -264,6 +271,15 @@ async def send_results(
     images = await _resolve_images(
         ordered, tops, fetch_image=fetch_image, image_fetcher=image_fetcher, search_id=search_id,
     )
+    # 下载过的无后缀链接也可能直接返回图片；渲染前按实际响应重新归类。
+    if image_fetcher is not None:
+        ordered = [
+            replace(result, hits=tuple(
+                separate_media_source(hit, media_response=image_fetcher.is_media_response(hit.url))
+                for hit in result.hits
+            ))
+            for result in ordered
+        ]
     image_failed = [top is not None and data is None for top, data in zip(tops, images)]
     parts = [_engine_block_parts(result, image_failed=failed) for result, failed in zip(ordered, image_failed)]
     summary = _summary(ordered)

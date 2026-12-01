@@ -152,38 +152,8 @@ def _cbir_link(image_id: str) -> str:
     return str(httpx.URL("/images/search", params={"rpt": "imageview", "cbir_id": image_id}))
 
 
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg")
-
-
-def _is_image_link(href: object) -> bool:
-    if not isinstance(href, str):
-        return False
-    path = href.split("?", 1)[0].split("#", 1)[0].casefold()
-    return path.endswith(IMAGE_SUFFIXES)
-
-
-def _site_hits(page: BeautifulSoup, base: str) -> list[SearchHit]:
-    hits: dict[str, SearchHit] = {}
-    for card in page.select(".CbirSites-Item"):
-        anchors = card.select("a[href]")
-        if not anchors:
-            continue
-        # 真实页面里卡片的第一个链接常是图片直链，优先选指向网页的链接。
-        chosen = next((a for a in anchors if not _is_image_link(a.get("href"))), anchors[0])
-        thumbnail = card.select_one("img[data-src], img[src]")
-        hit = candidate(
-            chosen.get("title") or chosen.get_text(" ", strip=True) or card.get("data-title"),
-            chosen.get("href"),
-            (thumbnail.get("data-src") or thumbnail.get("src")) if thumbnail else None,
-            base=base, exclude_hosts=HOSTS,
-        )
-        if hit:
-            hits.setdefault(hit.url, hit)
-    return list(hits.values())
-
-
 def _parse_sites(page: BeautifulSoup, base: str) -> list[SearchHit]:
-    hits = _site_hits(page, base)
+    hits = result_cards(page, base, HOSTS, ".CbirSites-Item")
     if hits:
         return hits
     hits = result_cards(page, base, HOSTS, ".CbirSites-ItemTitle, .CbirSites-ItemLink")

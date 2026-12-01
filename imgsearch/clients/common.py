@@ -2,12 +2,13 @@
 
 import math
 from collections.abc import Mapping
-from urllib.parse import urljoin, urlsplit
+from dataclasses import replace
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
 
-from ..engines import EngineError, EngineFailure, SearchImage
+from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
 
 
 def check_status(response: httpx.Response) -> None:
@@ -70,7 +71,8 @@ def web_url(value: object, base: str = "") -> str:
     return ""
 
 
-_IMAGE_FILE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif")
+_IMAGE_FILE_SUFFIXES = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif", ".svg", ".tif", ".tiff", ".ico", ".heic", ".jxl")
+_VIDEO_FILE_SUFFIXES = (".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi", ".m3u8")
 # 只提供图片文件的 CDN host，发现新的漏网 host 时往里加。
 _IMAGE_FILE_HOSTS = frozenset({
     "i.pximg.net",
@@ -87,7 +89,20 @@ def is_image_file_url(value: object) -> bool:
     parts = urlsplit(url)
     if parts.hostname in _IMAGE_FILE_HOSTS:
         return True
-    return parts.path.casefold().endswith(_IMAGE_FILE_SUFFIXES)
+    return unquote(parts.path).casefold().endswith(_IMAGE_FILE_SUFFIXES)
+
+
+def is_media_file_url(value: object) -> bool:
+    url = web_url(value)
+    return bool(url and (
+        is_image_file_url(url) or unquote(urlsplit(url).path).casefold().endswith(_VIDEO_FILE_SUFFIXES)
+    ))
+
+
+def separate_media_source(hit: SearchHit, *, media_response: bool = False) -> SearchHit:
+    if not hit.url or not (media_response or is_media_file_url(hit.url)):
+        return hit
+    return replace(hit, url="", image_url=hit.url, source_host=urlsplit(hit.url).hostname or "")
 
 
 def image_part(image: SearchImage) -> tuple[str, bytes, str]:
