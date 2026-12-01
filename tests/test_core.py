@@ -210,7 +210,7 @@ def test_load_and_register(runtime):
     assert "默认组合" in tool.description
     assert instance.config["engine_timeout_seconds"] == 25
     assert instance.config["session_timeout_seconds"] == 120
-    assert instance.config["image_similarity_threshold"] == 0.90
+    assert instance.config["identity_threshold"] == 0.90
     assert len(instance.config["engine_enabled"]) == len(instance.config["engine_aliases"]) == 7
     assert instance.config["image_context_enabled"] is True
     assert instance.config["image_context_max_images"] == 20
@@ -631,10 +631,9 @@ def test_concurrency_timeout_and_safe_logging(
             plugin.engines.register(engine)
         event = adapters("查找出处", Image.fromBytes(sample()))
         assert [result async for result in tool.handler(event)] == [None]
-        summary = (
-            "已查完全部引擎，没有找到这张图\n部分候选未能完成图像核验。"
-            if hit else "已查完全部引擎，没有找到这张图"
-        )
+        summary = "已完成搜索的引擎暂无确认匹配，另有 2 个引擎未给出可用结果。"
+        if hit:
+            summary += "\n部分候选未能完成图像核验。"
         fast_node = (
             "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：未能核验\n引擎未提供展示图"
             if hit else "fast\n无匹配"

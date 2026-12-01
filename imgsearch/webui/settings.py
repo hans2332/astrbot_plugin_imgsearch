@@ -9,11 +9,12 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..engines import EngineRegistry, normalize
+from ..settings import identity_threshold
 from .guides import GUIDES, REQUIRED_FIELDS
 
 GLOBAL_KEYS = {
     "trigger_words", "default_engines", "llm_tool_enabled", "session_timeout_seconds",
-    "engine_timeout_seconds", "image_similarity_threshold", "proxy", "webui", "imgbb_api_key",
+    "engine_timeout_seconds", "identity_threshold", "proxy", "webui", "imgbb_api_key",
 }
 
 
@@ -59,7 +60,7 @@ def public_state(config: Mapping, registry: EngineRegistry, active_binding: tupl
         "llm_tool_enabled": config.get("llm_tool_enabled", True),
         "session_timeout_seconds": config.get("session_timeout_seconds", 120),
         "engine_timeout_seconds": config.get("engine_timeout_seconds", 25),
-        "image_similarity_threshold": config.get("image_similarity_threshold", 0.9),
+        "identity_threshold": identity_threshold(config),
         "proxy_set": bool(config.get("proxy")),
         "imgbb_api_key_set": bool(config.get("imgbb_api_key")),
         "webui": {"host": webui.get("host", "127.0.0.1"), "port": webui.get("port", 8765)},
@@ -146,7 +147,7 @@ def global_patch(config: Mapping, registry: EngineRegistry, payload: dict) -> tu
             patch[key] = value
         elif key in {"session_timeout_seconds", "engine_timeout_seconds"}:
             patch[key] = _int(value, "超时时间", 1, 2**31 - 1)
-        elif key == "image_similarity_threshold":
+        elif key == "identity_threshold":
             if type(value) not in {int, float} or not 0 <= value <= 1 or not math.isfinite(value):
                 raise ConfigError("相似度阈值应为 0 至 1 之间的数值。")
             patch[key] = value

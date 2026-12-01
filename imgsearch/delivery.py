@@ -1,7 +1,9 @@
 """从结构化结果生成结论，并通过 OneBot 转发或普通文本发送。"""
 
 import asyncio
+import math
 import re
+from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from time import monotonic
@@ -19,39 +21,6 @@ from .engines import EngineResult, SearchHit, is_confirmed
 from .verify import ImageFetcher
 
 MAX_HITS_PER_ENGINE = 3
-
-
-def _best_confirmed(results: list[EngineResult]) -> tuple[EngineResult, SearchHit] | None:
-    candidates = [
-        (result, hit)
-        for result in results
-        for hit in result.hits
-        if is_confirmed(hit)
-    ]
-    if not candidates:
-        return None
-    return max(
-        candidates,
-        key=lambda item: (
-            item[1].verify_score if item[1].verify_score is not None else -1.0,
-            item[1].similarity if item[1].similarity is not None else -1.0,
-        ),
-    )
-
-
-def _best_gray(results: list[EngineResult]) -> tuple[EngineResult, SearchHit] | None:
-    candidates = [
-        (result, hit)
-        for result in results
-        for hit in result.hits
-        if hit.verify_status == "gray"
-    ]
-    if not candidates:
-        return None
-    return max(
-        candidates,
-        key=lambda item: item[1].verify_score if item[1].verify_score is not None else -1.0,
-    )
 
 
 def _has_unverifiable(results: list[EngineResult]) -> bool:
@@ -80,8 +49,10 @@ def _source_label(hit: SearchHit, *, summary: bool = False) -> str:
 
 
 def _summary(results: list[EngineResult]) -> str:
-    if confirmed := _best_confirmed(results):
-        result, hit = confirmed
+    # 调用方按引擎首选候选排序，摘要与第一个候选节点共用同一结果。
+    best = next(((result, hits[0]) for result in results if (hits := _top_hits(result))), None)
+    if best and is_confirmed(best[1]):
+        result, hit = best
         url = web_url(hit.url)
         host = (urlsplit(url).hostname if url else "") or hit.source_host
         where = f"{result.engine.name}（{host}）" if host else result.engine.name
@@ -97,8 +68,8 @@ def _summary(results: list[EngineResult]) -> str:
             lines.append(source)
         return "\n".join(lines)
 
-    if gray := _best_gray(results):
-        result, hit = gray
+    if best and best[1].verify_status == "gray":
+        result, hit = best
         score = f"（核验分 {hit.verify_score:.1%}）" if hit.verify_score is not None else ""
         title_text = _safe_text(hit.title, hit, result.engine.name)
         lines = [
@@ -111,10 +82,11 @@ def _summary(results: list[EngineResult]) -> str:
             lines.append("部分候选未能完成图像核验。")
         return "\n".join(lines)
 
-    if results and all(result.error or result.unfinished for result in results):
+    unavailable = sum(bool(result.error or result.unfinished) for result in results)
+    if unavailable and unavailable == len(results):
         base = "本轮未能完成搜索。"
-    elif any(result.unfinished for result in results):
-        base = "已完成的引擎暂无确认匹配，部分引擎未完成。"
+    elif unavailable:
+        base = f"已完成搜索的引擎暂无确认匹配，另有 {unavailable} 个引擎未给出可用结果。"
     else:
         base = "已查完全部引擎，没有找到这张图"
     if _has_unverifiable(results):
@@ -122,34 +94,49 @@ def _summary(results: list[EngineResult]) -> str:
     return base
 
 
+_VERDICT_RANK = {"confirmed": 5, "gray": 4, "no": 3}
+_HitEntry = tuple[EngineResult, SearchHit | None]
+
+
+def _entry_rank(entry: _HitEntry) -> int:
+    result, hit = entry
+    if result.error or result.unfinished:
+        return 0
+    return _VERDICT_RANK.get(hit.verify_status, 2) if hit is not None else 1
+
+
+def _rank_entries(entries: list[_HitEntry]) -> list[_HitEntry]:
+    ordered = sorted(entries, key=_entry_rank, reverse=True)
+    groups: dict[tuple[int, str, str], list[tuple[int, float]]] = defaultdict(list)
+    for index, (result, hit) in enumerate(ordered):
+        if hit is None:
+            continue
+        rank = _entry_rank((result, hit))
+        if rank > 2 and hit.verify_score is not None and math.isfinite(hit.verify_score):
+            if hit.verify_backend not in {"", "none"}:
+                groups[(rank, "verify", hit.verify_backend)].append((index, hit.verify_score))
+        elif rank == 2 and hit.similarity is not None and math.isfinite(hit.similarity):
+            groups[(rank, "engine", result.engine.id)].append((index, hit.similarity))
+
+    # 不同评分来源保留各自的位置，由同来源的分数决定谁占据这些位置。
+    ranked = ordered.copy()
+    for slots in groups.values():
+        scored = sorted(slots, key=lambda slot: slot[1], reverse=True)
+        for (target, _), (source, _) in zip(slots, scored):
+            ranked[target] = ordered[source]
+    return ranked
+
+
 def _top_hits(result: EngineResult) -> list[SearchHit]:
-    # 引擎内部：已核验候选按核验分降序排在最前；未核验候选若有引擎分按引擎分降序，无分保持原序。
-    def _key(hit: SearchHit) -> tuple[int, float]:
-        if hit.verify_score is not None:
-            return (2, hit.verify_score)
-        if hit.similarity is not None:
-            return (1, hit.similarity)
-        return (0, 0.0)
-
-    ordered = sorted(result.hits, key=_key, reverse=True)
-    return ordered[:MAX_HITS_PER_ENGINE]
-
-
-def _engine_sort_key(result: EngineResult) -> tuple[int, float]:
-    if result.hits:
-        v_scores = [hit.verify_score for hit in result.hits if hit.verify_score is not None]
-        if v_scores:
-            return (3, max(v_scores))
-        e_scores = [hit.similarity for hit in result.hits if hit.similarity is not None]
-        if e_scores:
-            return (2, max(e_scores))
-    if not result.error and not result.unfinished:
-        return (1, 0.0)
-    return (0, 0.0)
+    if result.error or result.unfinished:
+        return []
+    ordered = _rank_entries([(result, hit) for hit in result.hits])
+    return [hit for _, hit in ordered[:MAX_HITS_PER_ENGINE] if hit is not None]
 
 
 def order_results(results: list[EngineResult]) -> list[EngineResult]:
-    return sorted(results, key=_engine_sort_key, reverse=True)
+    entries = [(result, next(iter(_top_hits(result)), None)) for result in results]
+    return [result for result, _ in _rank_entries(entries)]
 
 
 def _score_text(hit: SearchHit) -> str:

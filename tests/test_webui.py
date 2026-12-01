@@ -13,6 +13,8 @@ import pytest
 from aiohttp.test_utils import make_mocked_request
 from PIL import Image
 
+from test_core import adapters  # noqa: F401
+
 PLUGIN = "data.plugins.astrbot_plugin_imgsearch"
 PASSWORD = "fixture 初始密码"
 COOKIE = "imgsearch_session"
@@ -239,7 +241,7 @@ def test_alias_switch_and_global_config_apply_to_active_plugin(plugin):
 
         data = await client.ok("PATCH", "/api/config", {
             "trigger_words": ["查图"], "default_engines": ["ehentai", "iqdb"], "llm_tool_enabled": False,
-            "session_timeout_seconds": 90, "engine_timeout_seconds": 7, "image_similarity_threshold": 0.88,
+            "session_timeout_seconds": 90, "engine_timeout_seconds": 7, "identity_threshold": 0.88,
             "proxy": "socks5://fixture.invalid:1080",
         })
         assert not data["restart_required"]
@@ -248,7 +250,7 @@ def test_alias_switch_and_global_config_apply_to_active_plugin(plugin):
         assert data["config"]["default_engines"] == ["ehentai", "iqdb"]
         assert plugin._selection("查图", plugin.engines.names(plugin._aliases())) == ""
         assert plugin._selection("搜图", plugin.engines.names(plugin._aliases())) is None
-        assert plugin.config["image_similarity_threshold"] == 0.88
+        assert plugin.config["identity_threshold"] == 0.88
         assert saved(plugin)["proxy"] == "socks5://fixture.invalid:1080"
         data = await client.ok("PATCH", "/api/config", {"proxy": ""})
         assert not data["config"]["proxy_set"] and not data["restart_required"]
@@ -263,7 +265,7 @@ def test_alias_switch_and_global_config_apply_to_active_plugin(plugin):
 
 @pytest.mark.parametrize("payload", [
     {"default_engines": ["unknown"]}, {"llm_tool_enabled": "yes"},
-    {"image_similarity_threshold": 2}, {"engine_timeout_seconds": 0},
+    {"identity_threshold": 2}, {"engine_timeout_seconds": 0},
     {"proxy": "ftp://fixture.invalid"}, {"webui": {"host": "https://example.invalid"}},
     {"webui": {"port": 65536}}, {"webui": {"initial_password": "new"}},
 ])
@@ -419,5 +421,55 @@ def test_serpapi_url_test_and_write_only_key(plugin, monkeypatch):
         assert result["status"] == "success" and len(calls) == 1
         assert set(result) == {"status", "elapsed_ms", "summary"}
         assert all(value not in json.dumps(result) for value in ("private-title", url, key))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("stored", "initial_threshold"),
+    [
+        pytest.param({"image_similarity_threshold": 0.81}, 0.81, id="legacy-only"),
+        pytest.param({"identity_threshold": 0.92}, 0.92, id="current-only"),
+        pytest.param({"image_similarity_threshold": 0.81, "identity_threshold": 0.90}, 0.90, id="both"),
+    ],
+)
+def test_t10_saved_identity_threshold_is_used_by_next_search(
+    stored, initial_threshold, runtime, tmp_path, monkeypatch, adapters,
+):
+    from unittest.mock import AsyncMock
+    from astrbot.api import AstrBotConfig
+    from astrbot.api.message_components import Image as AttachmentImage
+
+    loaded, _ = runtime
+    path = tmp_path / "migration.json"
+    path.write_text(json.dumps({**stored, "webui": {"initial_password": PASSWORD}}), encoding="utf-8")
+    config = AstrBotConfig(config_path=str(path), schema=loaded.config.schema)
+    instance = type(loaded)(loaded.context, config)
+    module = importlib.import_module(PLUGIN + ".main")
+    observed = AsyncMock(wraps=module.verified_image)
+    monkeypatch.setattr(module, "verified_image", observed)
+    monkeypatch.setattr(module, "reference_embedding", AsyncMock(return_value=None))
+    monkeypatch.setattr(module, "search_engines", AsyncMock(return_value=[]))
+    monkeypatch.setattr(module, "send_results", AsyncMock())
+
+    async def search_uses(value):
+        event = adapters("搜图 saucenao", AttachmentImage.fromBytes(image_bytes()))
+        await instance.on_image_search_message(event)
+        assert observed.await_args.args[2] == value
+
+    async def scenario():
+        await instance.initialize()
+        await search_uses(initial_threshold)
+        assert saved(instance)["identity_threshold"] == initial_threshold
+
+        client = ApiClient(instance.webui)
+        _, state = await client.login()
+        # 使用被测版本所发布的表单字段，基线可复现写入旧字段后实际搜图取值未变。
+        field = "identity_threshold" if "identity_threshold" in state["config"] else "image_similarity_threshold"
+        state = await client.ok("PATCH", "/api/config", {field: 0.88})
+        assert state["config"][field] == 0.88
+        await search_uses(0.88)
+        assert field == "identity_threshold"
+        assert saved(instance)["identity_threshold"] == 0.88
 
     asyncio.run(scenario())

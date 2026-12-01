@@ -42,14 +42,14 @@
     "default": 25
   },
   "image_similarity_threshold": {
-    "description": "图片同一性阈值（兼容保留，0 至 1）",
+    "description": "旧版图片同一性阈值（仅在升级时迁移，请使用 identity_threshold）",
     "type": "float",
     "default": 0.9
   },
   "identity_threshold": {
     "description": "输入图与参考图同一性校验余弦阈值（本地 DINOv2-S，0 至 1，默认 0.90）",
     "type": "float",
-    "default": 0.9
+    "default": null
   },
   "verify_top_k": {
     "description": "每个引擎核验前 K 名候选（默认 3）",

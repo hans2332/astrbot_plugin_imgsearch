@@ -497,7 +497,7 @@ byId("collapse-all").addEventListener("click", () => setOpen(false));
 function fillGlobal(config) {
   control(globalForm, "trigger_words").value = shownList(config.trigger_words);
   control(globalForm, "llm_tool_enabled").checked = config.llm_tool_enabled;
-  for (const key of ["session_timeout_seconds", "engine_timeout_seconds", "image_similarity_threshold"]) {
+  for (const key of ["session_timeout_seconds", "engine_timeout_seconds", "identity_threshold"]) {
     control(globalForm, key).value = config[key];
   }
   for (const [id, {check}] of defaultOptions) check.checked = config.default_engines.includes(id);
@@ -594,7 +594,7 @@ globalForm.addEventListener("submit", (event) => {
     default_engines: [...new Set([...order, ...checked])],
     llm_tool_enabled: control(globalForm, "llm_tool_enabled").checked,
   };
-  for (const key of ["session_timeout_seconds", "engine_timeout_seconds", "image_similarity_threshold"]) {
+  for (const key of ["session_timeout_seconds", "engine_timeout_seconds", "identity_threshold"]) {
     payload[key] = control(globalForm, key).valueAsNumber;
   }
   const proxy = control(globalForm, "proxy").value.trim();
