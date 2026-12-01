@@ -50,3 +50,61 @@ def test_t11_qq_summary_reports_search_coverage(runtime, adapters, states, expec
             "unfinished": "本轮未完成（达到搜索截止时间）",
             "unverifiable": "匹配：未能核验",
         }[state] in node
+
+
+def test_t12_qq_summary_first_node_and_display_image_agree(runtime, adapters):
+    from base64 import b64decode
+
+    from test_core import sample
+
+    engines = import_module(ENGINES_MOD)
+    delivery = import_module(DELIVERY_MOD)
+    local_image, wrong_image, right_image = (sample(size=(side, side)) for side in (8, 12, 16))
+    local = engines.EngineResult(SimpleNamespace(id="local", name="本地否决"), (
+        engines.SearchHit("否决作品", "https://local.invalid/post", verify_status="no",
+                          verify_score=0.77, verify_backend="local", preview_bytes=local_image),
+    ))
+    api = engines.EngineResult(SimpleNamespace(id="api", name="API 确认"), (
+        engines.SearchHit("同引擎另一候选", "https://api.invalid/wrong", verify_status="no",
+                          verify_score=0.64, verify_backend="api:fixture", preview_bytes=wrong_image),
+        engines.SearchHit("确认作品", "https://api.invalid/right", verify_status="confirmed",
+                          verify_score=0.68, verify_backend="api:fixture", preview_bytes=right_image),
+    ))
+
+    event = adapters("搜图")
+    asyncio.run(delivery.send_results(event, [local, api]))
+    summary, first, second = node_texts(event)
+    assert "来源：https://api.invalid/right" in summary
+    assert first.startswith("API 确认\n确认作品\nhttps://api.invalid/right")
+    assert second.startswith("本地否决\n否决作品\nhttps://local.invalid/post")
+    nodes = event.bot.call_action.await_args.kwargs["messages"]
+    images = [
+        b64decode(node["data"]["content"][1]["data"]["file"].removeprefix("base64://"))
+        for node in nodes[1:]
+    ]
+    assert images == [right_image, local_image]
+
+
+@pytest.mark.parametrize(("verdict", "api_low", "api_high", "local_score"), [
+    ("confirmed", 0.68, 0.80, 0.99),
+    ("gray", 0.58, 0.65, 0.85),
+])
+def test_t12_scores_only_compare_within_the_same_backend_and_verdict(
+    runtime, verdict, api_low, api_high, local_score,
+):
+    engines = import_module(ENGINES_MOD)
+    delivery = import_module(DELIVERY_MOD)
+
+    def result(engine_id, backend, score):
+        hit = engines.SearchHit(engine_id, f"https://source.invalid/{engine_id}",
+                                verify_status=verdict, verify_backend=backend, verify_score=score)
+        return engines.EngineResult(SimpleNamespace(id=engine_id, name=engine_id), (hit,))
+
+    lines = delivery.result_lines([
+        result("api-low", "api:fixture", api_low),
+        result("local", "local", local_score),
+        result("api-high", "api:fixture", api_high),
+        result("api-tie", "api:fixture", api_high),
+    ])
+    assert "来源：https://source.invalid/api-high" in lines[0]
+    assert [line.splitlines()[0] for line in lines[1:]] == ["api-high", "local", "api-tie", "api-low"]
