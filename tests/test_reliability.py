@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from test_core import adapters  # noqa: F401
 from test_verify_and_present import ENGINES_MOD, VERIFY_MOD, _make_png, _StubEngine
 
 
@@ -326,3 +327,63 @@ def test_t07_bad_candidate_does_not_disable_api_for_other_engines(runtime):
             assert hit.verify_backend == backend
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["slow_page", "large_image", "failed_download", "text_only"])
+def test_t08_display_keeps_thumbnail_and_distinguishes_absence(runtime, adapters, monkeypatch, case):
+    from base64 import b64decode
+
+    from test_verify_and_present import DELIVERY_MOD
+
+    engines = import_module(ENGINES_MOD)
+    verify = import_module(VERIFY_MOD)
+    delivery = import_module(DELIVERY_MOD)
+    thumbnail = _make_png("query")
+    large = _make_png("other")
+    url = "https://source.invalid/work"
+    thumb = "https://thumb.invalid/work.png"
+    original_wait = asyncio.wait
+
+    async def bounded_wait(tasks, *, timeout, **kwargs):
+        return await original_wait(tasks, timeout=min(timeout, 0.035), **kwargs)
+
+    monkeypatch.setattr(delivery.asyncio, "wait", bounded_wait)
+
+    async def fetch(image_url):
+        if case != "failed_download" and image_url == thumb:
+            return thumbnail
+        return None
+
+    async def fetch_page(page):
+        if case == "slow_page":
+            await asyncio.Future()
+        return large if case == "large_image" else None
+
+    async def scenario():
+        fetcher = verify.ImageFetcher(fetch_fn=fetch, fetch_og_fn=fetch_page)
+        if case == "text_only":
+            engine = SimpleNamespace(id="animetrace", name="AnimeTrace")
+            hit = engines.SearchHit("角色识别", "")
+        else:
+            engine = SimpleNamespace(id="fixture", name="Fixture")
+            hit = engines.SearchHit("候选", url, thumbnail=thumb)
+            if case in {"slow_page", "large_image"}:
+                assert await fetcher.fetch_verify_image(hit) == thumbnail
+
+        event = adapters("搜图")
+        await delivery.send_results(event, [engines.EngineResult(engine, (hit,))], image_fetcher=fetcher)
+        nodes = event.bot.call_action.await_args.kwargs["messages"]
+        content = nodes[1]["data"]["content"]
+        note = content[0]["data"]["text"]
+        if case in {"slow_page", "large_image"}:
+            assert len(content) == 2, "大图超时时必须交付已缓存的缩略图"
+            encoded = content[1]["data"]["file"].removeprefix("base64://")
+            assert b64decode(encoded) == (thumbnail if case == "slow_page" else large)
+            assert "图片获取失败" not in note
+        else:
+            assert len(content) == 1
+            expected = "引擎未提供展示图" if case == "text_only" else "图片获取失败"
+            assert expected in note
+            assert ("图片获取失败" in note) == (case == "failed_download")
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=2))

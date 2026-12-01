@@ -319,7 +319,7 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
         assert node_texts(a_choice) == [
             "已查完全部引擎，没有找到这张图\n部分候选未能完成图像核验。",
-            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：未能核验\n图片获取失败\nhttps://alpha.invalid/b（50.0%）\n匹配：未能核验",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：未能核验\n引擎未提供展示图\nhttps://alpha.invalid/b（50.0%）\n匹配：未能核验",
         ]
 
         private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
@@ -636,7 +636,7 @@ def test_concurrency_timeout_and_safe_logging(
             if hit else "已查完全部引擎，没有找到这张图"
         )
         fast_node = (
-            "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：未能核验\n图片获取失败"
+            "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：未能核验\n引擎未提供展示图"
             if hit else "fast\n无匹配"
         )
         expected = [summary, fast_node, "slow\n失败：搜索超时", "error\n失败：搜索失败（RuntimeError）"] if hit else [
@@ -693,7 +693,7 @@ def test_non_qq_text_fallback_merges_multiple_engines_into_one_message(adapters,
         )
         assert "已确认来源：引擎甲（a.invalid）" in text_event.sent[0]
         assert "引擎甲" in text_event.sent[0]
-        assert "图片获取失败" in text_event.sent[0]
+        assert "引擎未提供展示图" in text_event.sent[0]
         assert "引擎乙\n失败：搜索超时" in text_event.sent[0]
         assert "引擎丙\n本轮未完成（达到搜索截止时间）" in text_event.sent[0]
 

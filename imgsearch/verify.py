@@ -143,6 +143,13 @@ class ImageFetcher:
         self._cache: dict[str, bytes | None] = {}
         self._inflight: dict[str, _Download] = {}
         self._media_urls: set[str] = set()
+        self._page_images: set[str] = set()
+
+    def cached_thumbnail(self, hit: SearchHit) -> bytes | None:
+        return self._cache.get(hit.thumbnail) if hit.thumbnail else None
+
+    def has_page_image(self, url: str) -> bool:
+        return url in self._page_images
 
     def is_media_response(self, url: str) -> bool:
         return url in self._media_urls
@@ -249,6 +256,7 @@ class ImageFetcher:
         og_url = extract_og_image(html_text, final_url)
         if not og_url:
             return None
+        self._page_images.add(page_url)
         return await self.fetch_image(og_url)
 
     async def fetch_verify_image(self, hit) -> bytes | None:
