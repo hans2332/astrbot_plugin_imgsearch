@@ -17,6 +17,7 @@ from PIL import Image as PillowImage
 from PIL import ImageOps
 
 from .clients.common import is_image_file_url, is_media_file_url, web_url
+from .engines import SearchHit
 
 FETCH_TIMEOUT_SECONDS = 10
 API_TIMEOUT_SECONDS = 15
@@ -123,6 +124,12 @@ def _to_data_uri(data: bytes) -> str:
         return f"data:image/jpeg;base64,{encoded}"
 
 
+@dataclass
+class _Download:
+    task: asyncio.Task[bytes | None]
+    waiters: int = 0
+
+
 class ImageFetcher:
     """单次搜图会话共用的图片下载器：同一 URL 只下载一次，核验与展示共用字节。"""
 
@@ -137,7 +144,7 @@ class ImageFetcher:
         self._fetch_fn = fetch_fn
         self._fetch_og_fn = fetch_og_fn
         self._cache: dict[str, bytes | None] = {}
-        self._inflight: dict[str, asyncio.Task[bytes | None]] = {}
+        self._inflight: dict[str, _Download] = {}
         self._media_urls: set[str] = set()
 
     def is_media_response(self, url: str) -> bool:
@@ -152,18 +159,26 @@ class ImageFetcher:
     async def fetch_image(self, url: str) -> bytes | None:
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             return None
-        if url in self._cache:
-            return self._cache[url]
-        if url in self._inflight:
-            return await self._inflight[url]
-        task = asyncio.create_task(self._download_image(url))
-        self._inflight[url] = task
+        return await self._fetch_cached(url, url, self._download_image)
+
+    async def _fetch_cached(self, key: str, url: str, download: FetchImageFn) -> bytes | None:
+        if key in self._cache:
+            return self._cache[key]
+        entry = self._inflight.get(key)
+        if entry is None:
+            entry = self._inflight[key] = _Download(asyncio.create_task(download(url)))
+        entry.waiters += 1
         try:
-            data = await task
-            self._cache[url] = data
+            data = await asyncio.shield(entry.task)
+            self._cache[key] = data
             return data
         finally:
-            self._inflight.pop(url, None)
+            entry.waiters -= 1
+            if not entry.waiters:
+                self._inflight.pop(key)
+                if not entry.task.done():
+                    entry.task.cancel()
+                await asyncio.gather(entry.task, return_exceptions=True)
 
     async def _download_image(self, url: str) -> bytes | None:
         if self._fetch_fn is not None:
@@ -194,19 +209,7 @@ class ImageFetcher:
     async def fetch_og_image(self, page_url: str) -> bytes | None:
         if not isinstance(page_url, str) or not page_url.startswith(("http://", "https://")):
             return None
-        key = f"og:{page_url}"
-        if key in self._cache:
-            return self._cache[key]
-        if key in self._inflight:
-            return await self._inflight[key]
-        task = asyncio.create_task(self._download_og_image(page_url))
-        self._inflight[key] = task
-        try:
-            data = await task
-            self._cache[key] = data
-            return data
-        finally:
-            self._inflight.pop(key, None)
+        return await self._fetch_cached(f"og:{page_url}", page_url, self._download_og_image)
 
     async def _download_og_image(self, page_url: str) -> bytes | None:
         if self._fetch_og_fn is not None:
@@ -540,10 +543,11 @@ class CandidateVerifier:
     async def verify_hits(
         self,
         engine_id: str,
-        hits: Sequence,
+        hits: Sequence[SearchHit],
         *,
         search_id: str = "",
-    ) -> list:
+        on_progress: Callable[[Sequence[SearchHit]], None] | None = None,
+    ) -> list[SearchHit]:
         """核验每个引擎的前 K 名候选，缓存下载字节并写 stage=verify 日志。"""
         top_k = max(1, self.config.top_k)
         head = list(hits[:top_k])
@@ -639,4 +643,6 @@ class CandidateVerifier:
                     match_basis=match_basis,
                 )
             )
+        if on_progress is not None:
+            on_progress(updated + tail)
         return updated + tail
