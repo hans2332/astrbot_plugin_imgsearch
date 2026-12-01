@@ -45,6 +45,7 @@ class SearchHit:
     author: str = ""
     character: str = ""
     source_host: str = ""  # 无出处页时可展示的来源站
+    verify_backends: tuple[str, ...] = ()  # 对该候选给出视觉判定的后端
 
 
 def is_confirmed(hit: SearchHit) -> bool:

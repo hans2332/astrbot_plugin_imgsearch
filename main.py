@@ -218,11 +218,11 @@ class ImgSearchPlugin(Star):
                 or ""
             ),
             api_model=str(self.config.get("verify_embedding_model", "tongyi-embedding-vision-flash") or ""),
-            api_confirmed=self._number("verify_api_confirmed_threshold", 0.67, 0, 1),
-            api_gray=self._number("verify_api_gray_threshold", 0.58, 0, 1),
+            api_confirmed=self._number("verify_api_confirmed_threshold", VerifyConfig.api_confirmed, 0, 1),
+            api_gray=self._number("verify_api_gray_threshold", VerifyConfig.api_gray, 0, 1),
             local_model_path=str(self.config.get("verify_local_model_path", "models/dinov2-small.onnx") or ""),
-            local_confirmed=self._number("verify_local_confirmed_threshold", 0.88, 0, 1),
-            local_gray=self._number("verify_local_gray_threshold", 0.78, 0, 1),
+            local_confirmed=self._number("verify_local_confirmed_threshold", VerifyConfig.local_confirmed, 0, 1),
+            local_gray=self._number("verify_local_gray_threshold", VerifyConfig.local_gray, 0, 1),
             top_k=int(self._number("verify_top_k", 3, 1, 10)),
             plugin_data_dir=self._plugin_data_dir(),
         )

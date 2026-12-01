@@ -1,4 +1,4 @@
-"""候选图预下载（URL 去重缓存与 og:image 兜底）及双后端向量核验（API 主 / 本地 DINOv2-S 备）。"""
+"""候选图预下载、缓存与双后端视觉核验。"""
 
 import asyncio
 import base64
@@ -309,11 +309,11 @@ class VerifyConfig:
     api_key: str = ""
     api_url: str = _DEFAULT_API_URL
     api_model: str = "tongyi-embedding-vision-flash"
-    api_confirmed: float = 0.67
-    api_gray: float = 0.58
+    api_confirmed: float = 0.87
+    api_gray: float = 0.55
     local_model_path: str = "models/dinov2-small.onnx"
-    local_confirmed: float = 0.88
-    local_gray: float = 0.78
+    local_confirmed: float = 0.87
+    local_gray: float = 0.65
     top_k: int = 3
     plugin_data_dir: Path | None = None
 
@@ -456,7 +456,7 @@ class ApiEmbeddingBackend:
 
 
 class CandidateVerifier:
-    """单次搜图会话共用的候选核验器：原图向量每轮仅算一次、两段式裁剪打分、API 主/本地备。"""
+    """每轮按后端缓存查询向量，独立打分后合成视觉判定。"""
 
     def __init__(
         self,
@@ -601,17 +601,34 @@ class CandidateVerifier:
             if data:
                 valid_pairs.append((idx, await asyncio.to_thread(_downscale_for_verify, data, 512)))
 
-        backend_name = "none"
-        scored: dict[int, CandidateScore] = {}
+        backends = {}
+        if self._api is not None and not self._api_unavailable and getattr(self._api, "enabled", True):
+            backends[True] = self._api
+        if self._local is not None:
+            backends[False] = self._local
+        backend_names = {is_api: getattr(backend, "name", "api" if is_api else "local")
+                         for is_api, backend in backends.items()}
+        scored: dict[bool, dict[int, CandidateScore]] = {is_api: {} for is_api in backends}
+        pending = set(backends)
 
         def render(*, log: bool = False) -> list[SearchHit]:
             elapsed_ms = (monotonic() - started) * 1000
             updated = []
             for idx, hit in enumerate(head):
                 meta_ok = bool(hit.verified_source)
-                if idx in scored:
-                    score, tier, verdict = scored[idx]
-                    used_backend = backend_name
+                votes = [(backend_names[is_api], scores[idx])
+                         for is_api, scores in scored.items() if idx in scores]
+                participants = tuple(name for name, _ in votes)
+                missing_vote = any(idx not in scored[is_api] for is_api in pending)
+                waiting = False
+                if votes:
+                    # 保留决定结论的实际分数。同级票优先取 API 分数，避免跨模型混算。
+                    used_backend, (score, tier, verdict) = min(
+                        votes, key=lambda vote: ("no", "gray", "confirmed").index(vote[1][2]),
+                    )
+                    waiting = verdict == "confirmed" and missing_vote
+                    if waiting:
+                        verdict = "gray"
                 else:
                     score, tier, verdict = None, "none", "unverifiable"
                     used_backend = "none"
@@ -625,7 +642,9 @@ class CandidateVerifier:
                 elif verdict == "gray" and score is not None:
                     match_level = "suspected"
                     match_basis = f"高度疑似 {score:.1%}"
-                    if tier == "full":
+                    if waiting:
+                        match_basis += " / 等待另一核验后端"
+                    elif tier == "full":
                         match_basis += " / 多视角复核未完成"
                 elif verdict == "no" and score is not None:
                     match_level = "suspected"
@@ -636,7 +655,8 @@ class CandidateVerifier:
 
                 if log:
                     logger.info(
-                        "搜图 %s stage=verify engine=%s rank=%d backend=%s score=%s tier=%s verdict=%s meta=%s elapsed_ms=%.0f",
+                        "搜图 %s stage=verify engine=%s rank=%d backend=%s score=%s tier=%s verdict=%s meta=%s "
+                        "participants=%s votes=%s elapsed_ms=%.0f",
                         search_id,
                         engine_id,
                         idx + 1,
@@ -645,6 +665,9 @@ class CandidateVerifier:
                         tier,
                         verdict,
                         "true" if meta_ok else "false",
+                        ",".join(participants) or "none",
+                        ",".join(f"{name}:{state}:{view}:{value:.4f}"
+                                 for name, (value, view, state) in votes) or "none",
                         elapsed_ms,
                     )
                 updated.append(
@@ -653,6 +676,7 @@ class CandidateVerifier:
                         verify_score=score,
                         verify_status=verdict,
                         verify_backend=used_backend,
+                        verify_backends=participants,
                         verify_tier=tier,
                         confirmed=confirmed,
                         match_level=match_level,
@@ -662,11 +686,11 @@ class CandidateVerifier:
             return updated + tail
 
         async def score(backend: object, *, is_api: bool) -> None:
-            nonlocal backend_name
-            backend_name = getattr(backend, "name", "api" if is_api else "local")
+            backend_name = backend_names[is_api]
+            backend_scores = scored[is_api]
 
             def save(outcomes: list[CandidateScore]) -> None:
-                scored.update((idx, outcome) for (idx, _), outcome in zip(valid_pairs, outcomes))
+                backend_scores.update((idx, outcome) for (idx, _), outcome in zip(valid_pairs, outcomes))
 
             def save_full(outcomes: list[CandidateScore]) -> None:
                 save(outcomes)
@@ -678,25 +702,31 @@ class CandidateVerifier:
                     backend, is_api, [data for _, data in valid_pairs], save_full,
                 ))
             except Exception as exc:
-                if scored:
+                if backend_scores:
                     logger.warning(
                         "搜图 %s stage=verify_partial engine=%s backend=%s reason=%s",
                         search_id, engine_id, backend_name, type(exc).__name__,
                     )
-                elif is_api:
+                elif is_api and False in backends:
                     logger.warning(
                         "搜图 %s stage=verify_fallback engine=%s from=%s to=local reason=%s",
                         search_id, engine_id, backend_name, type(exc).__name__,
                     )
                 else:
                     logger.warning(
-                        "搜图 %s stage=verify_unavailable engine=%s reason=%s",
-                        search_id, engine_id, type(exc).__name__,
+                        "搜图 %s stage=verify_unavailable engine=%s backend=%s reason=%s",
+                        search_id, engine_id, backend_name, type(exc).__name__,
                     )
+            pending.remove(is_api)
+            if on_progress is not None:
+                on_progress(render())
 
         if valid_pairs and self._query_bytes:
-            if self._api is not None and not self._api_unavailable and getattr(self._api, "enabled", True):
-                await score(self._api, is_api=True)
-            if not scored and self._local is not None:
-                await score(self._local, is_api=False)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    for is_api, backend in backends.items():
+                        group.create_task(score(backend, is_api=is_api))
+            except asyncio.CancelledError:
+                render(log=True)
+                raise
         return render(log=True)
