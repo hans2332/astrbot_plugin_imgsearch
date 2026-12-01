@@ -7,7 +7,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from ..engines import EngineError, EngineFailure, SearchHit
-from .common import check_status, clean_text, web_url
+from .common import check_status, clean_text, separate_media_source, web_url
 
 REDIRECTS = {301, 302, 303, 307, 308}
 
@@ -135,7 +135,7 @@ def candidate(
     host = urlsplit(link).hostname if link else None
     if not host or host in exclude_hosts:
         return None
-    return SearchHit(clean_text(title) or host, link, score, web_url(thumbnail, base) or None)
+    return separate_media_source(SearchHit(clean_text(title) or host, link, score, web_url(thumbnail, base) or None))
 
 
 def result_cards(
@@ -146,17 +146,22 @@ def result_cards(
     hits = {}
     for card in page.select(selector):
         links = [card] if card.name == "a" and card.has_attr("href") else card.select(link_selector)
+        thumbnail = card.select_one("img[data-src], img[src]")
+        chosen = None
         for link in links:
-            thumbnail = card.select_one("img[data-src], img[src]")
             title = link.get("title") or link.get_text(" ", strip=True) or card.get("data-title")
             hit = candidate(
                 title, link.get("href"),
                 (thumbnail.get("data-src") or thumbnail.get("src")) if thumbnail else None,
                 base=base, exclude_hosts=hosts,
             )
-            if hit:
-                hits.setdefault(hit.url, hit)
+            if hit and hit.url:
+                chosen = hit
                 break
+            if chosen is None:
+                chosen = hit
+        if chosen:
+            hits.setdefault(chosen.url or chosen.image_url, chosen)
     return list(hits.values())
 
 

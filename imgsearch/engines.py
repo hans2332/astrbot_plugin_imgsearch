@@ -28,7 +28,7 @@ class SearchImage:
 @dataclass(frozen=True)
 class SearchHit:
     title: str
-    url: str
+    url: str  # 出处页，媒体文件使用 image_url
     similarity: float | None = None  # 统一为 0 到 1
     thumbnail: str | None = None
     verified_source: bool = False  # 客户端确认链接指向可作为结论的来源
@@ -44,10 +44,11 @@ class SearchHit:
     work: str = ""
     author: str = ""
     character: str = ""
+    source_host: str = ""  # 无出处页时可展示的来源站
 
 
 def is_confirmed(hit: SearchHit) -> bool:
-    return bool(hit.confirmed or hit.verified_source or hit.verify_status == "confirmed")
+    return hit.verify_status == "confirmed"
 
 
 class EngineFailure(Enum):
@@ -265,7 +266,7 @@ async def search_engines(
                 )
                 unique_hits = {}
                 for hit in ordered:
-                    unique_hits.setdefault((hit.url, hit.title), hit)
+                    unique_hits.setdefault((hit.url or hit.image_url, hit.title), hit)
                 result = EngineResult(engine, tuple(unique_hits.values())[:10])
         except Exception as exc:
             reason = _failure_reason(exc)

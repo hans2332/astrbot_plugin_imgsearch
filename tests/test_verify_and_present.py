@@ -552,3 +552,36 @@ def test_match_label_four_verdict_tiers_and_animetrace_no_url(runtime):
     assert "animetrace.com" not in lines[2]
     assert "作品Z · 角色W" in lines[2]
     assert "匹配：未能核验" in lines[2]
+
+
+def test_t01_source_evidence_cannot_confirm_unverifiable_or_unchecked_hits(runtime):
+    engines = importlib.import_module(ENGINES_MOD)
+    delivery = importlib.import_module(DELIVERY_MOD)
+    verify = importlib.import_module(VERIFY_MOD)
+
+    async def scenario():
+        query = _make_png("query")
+
+        async def fetch(url):
+            return query
+
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(top_k=3), verify.ImageFetcher(fetch_fn=fetch), query,
+            api_backend=_StubBackend("fixture", lambda *_: [1.0, 0.0]),
+        )
+        source = "来源证据"
+        hits = [
+            engines.SearchHit("仅引擎证据", "", verified_source=True, match_basis=source),
+            engines.SearchHit("两种证据一致", "", thumbnail="https://thumb.invalid/match.png",
+                              verified_source=True, match_basis=source),
+            engines.SearchHit("无候选图", ""),
+            engines.SearchHit("第四名", "", 0.99, verified_source=True, match_basis=source),
+        ]
+        checked = await verifier.verify_hits("fixture", hits)
+        assert [engines.is_confirmed(hit) for hit in checked] == [False, True, False, False]
+        assert [hit.verified_source for hit in checked] == [True, True, False, True]
+        for index in (0, 3):
+            assert delivery._match_label(checked[index]).startswith("匹配：未能核验")
+        assert delivery._match_label(checked[1]).startswith("匹配：画面匹配")
+
+    asyncio.run(scenario())

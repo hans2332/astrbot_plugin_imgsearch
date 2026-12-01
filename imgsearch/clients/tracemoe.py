@@ -63,9 +63,9 @@ class TraceMoe:
             )
             anilist_id = metadata.get("id") if isinstance(metadata, dict) else metadata
             valid_id = type(anilist_id) is int and anilist_id > 0
-            link = f"https://anilist.co/anime/{anilist_id}" if valid_id else web_url(row.get("video"))
+            link = f"https://anilist.co/anime/{anilist_id}" if valid_id else ""
             timestamp = _timestamp(row.get("at")) or _timestamp(row.get("from"))
-            if score is None or not title or not link or not timestamp:
+            if score is None or not title or not timestamp:
                 raise EngineError(EngineFailure.RESPONSE)
             episode = row.get("episode")
             episodes = episode if isinstance(episode, list) else [episode]
@@ -76,7 +76,7 @@ class TraceMoe:
                 full_title, link, score, web_url(row.get("image")) or None,
                 verified_source=valid_id and score >= 0.92,
                 match_level="exact" if valid_id and score >= 0.92 else "unverified",
-                match_basis="TraceMoe 分数与 AniList 条目",
+                match_basis="TraceMoe 分数与 AniList 条目" if valid_id else "TraceMoe 分数",
                 work=title,
             ))
         return hits

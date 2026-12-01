@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin
 
 import httpx
 import numpy as np
@@ -16,25 +16,18 @@ from bs4 import BeautifulSoup
 from PIL import Image as PillowImage
 from PIL import ImageOps
 
-from .clients.common import web_url
+from .clients.common import is_image_file_url, is_media_file_url, web_url
 
 FETCH_TIMEOUT_SECONDS = 10
 API_TIMEOUT_SECONDS = 15
 MAX_PREVIEW_BYTES = 2_000_000
 MAX_HTML_BYTES = 262_144
-DIRECT_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif")
 
 _IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
 _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
 _DEFAULT_API_URL = "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
 
 FetchImageFn = Callable[[str], Awaitable[bytes | None]]
-
-
-def is_direct_image_url(url: str | None) -> bool:
-    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-        return False
-    return urlsplit(url).path.casefold().endswith(DIRECT_IMAGE_SUFFIXES)
 
 
 def extract_og_image(html_text: str, base_url: str) -> str:
@@ -145,6 +138,16 @@ class ImageFetcher:
         self._fetch_og_fn = fetch_og_fn
         self._cache: dict[str, bytes | None] = {}
         self._inflight: dict[str, asyncio.Task[bytes | None]] = {}
+        self._media_urls: set[str] = set()
+
+    def is_media_response(self, url: str) -> bool:
+        return url in self._media_urls
+
+    def _record_media_response(self, url: str, response: httpx.Response) -> str:
+        content_type = response.headers.get("content-type", "").casefold()
+        if content_type.startswith(("image/", "video/")):
+            self._media_urls.update((url, str(response.url)))
+        return content_type
 
     async def fetch_image(self, url: str) -> bytes | None:
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
@@ -177,7 +180,7 @@ class ImageFetcher:
                     async with client.stream("GET", url) as response:
                         if response.status_code != 200:
                             return None
-                        if not response.headers.get("content-type", "").casefold().startswith("image/"):
+                        if not self._record_media_response(url, response).startswith("image/"):
                             return None
                         buf = bytearray()
                         async for chunk in response.aiter_bytes():
@@ -222,7 +225,7 @@ class ImageFetcher:
                     async with client.stream("GET", page_url) as response:
                         if response.status_code != 200:
                             return None
-                        ct = response.headers.get("content-type", "").casefold()
+                        ct = self._record_media_response(page_url, response)
                         if ct.startswith("image/"):
                             buf = bytearray()
                             async for chunk in response.aiter_bytes():
@@ -250,13 +253,13 @@ class ImageFetcher:
 
     async def fetch_verify_image(self, hit) -> bytes | None:
         """核验取图：只取缩略图级尺寸（缩略图优先，无缩略图时依次试直链与 og:image）。"""
-        direct = getattr(hit, "image_url", None) or (hit.url if is_direct_image_url(hit.url) else None)
+        direct = getattr(hit, "image_url", None) or (hit.url if is_image_file_url(hit.url) else None)
         thumb = getattr(hit, "thumbnail", None)
         for url in dict.fromkeys(u for u in (thumb, direct) if u):
             data = await self.fetch_image(url)
             if data:
                 return data
-        if hit.url and hit.url.startswith(("http://", "https://")) and not is_direct_image_url(hit.url):
+        if hit.url and hit.url.startswith(("http://", "https://")) and not is_media_file_url(hit.url):
             return await self.fetch_og_image(hit.url)
         return None
 
@@ -264,12 +267,12 @@ class ImageFetcher:
         """展示取图：独立走大图链（原图直链 → 页面 og:image → 缩略图兜底并记日志）。"""
         if getattr(hit, "preview_bytes", None):
             return hit.preview_bytes
-        direct = getattr(hit, "image_url", None) or (hit.url if is_direct_image_url(hit.url) else None)
+        direct = getattr(hit, "image_url", None) or (hit.url if is_image_file_url(hit.url) else None)
         if direct:
             data = await self.fetch_image(direct)
             if data:
                 return data
-        if hit.url and hit.url.startswith(("http://", "https://")) and not is_direct_image_url(hit.url):
+        if hit.url and hit.url.startswith(("http://", "https://")) and not is_media_file_url(hit.url):
             data = await self.fetch_og_image(hit.url)
             if data:
                 return data
@@ -588,7 +591,6 @@ class CandidateVerifier:
         elapsed_ms = (monotonic() - started) * 1000
         updated = []
         for idx, hit in enumerate(head):
-            data = downloaded[idx]
             meta_ok = bool(hit.verified_source)
             if idx in scored:
                 score, tier, verdict = scored[idx]
@@ -597,18 +599,12 @@ class CandidateVerifier:
                 score, tier, verdict = None, "none", "unverifiable"
                 used_backend = "none"
 
-            confirmed = meta_ok or verdict == "confirmed"
-            effective_verdict = "confirmed" if confirmed else verdict
+            confirmed = verdict == "confirmed"
             if confirmed:
-                if verdict == "confirmed" and meta_ok and score is not None:
-                    match_level = "exact"
-                    match_basis = f"{hit.match_basis} / 核验 {score:.1%}" if hit.match_basis else f"核验 {score:.1%}"
-                elif verdict == "confirmed" and score is not None:
-                    match_level = "exact"
-                    match_basis = f"核验 {score:.1%}"
-                else:
-                    match_level = hit.match_level if hit.match_level != "unverified" else "exact"
-                    match_basis = hit.match_basis
+                match_level = "exact"
+                match_basis = f"核验 {score:.1%}"
+                if meta_ok and hit.match_basis:
+                    match_basis = f"{hit.match_basis} / {match_basis}"
             elif verdict == "gray" and score is not None:
                 match_level = "suspected"
                 match_basis = f"高度疑似 {score:.1%}"
@@ -627,7 +623,7 @@ class CandidateVerifier:
                 used_backend,
                 f"{score:.4f}" if score is not None else "none",
                 tier,
-                effective_verdict,
+                verdict,
                 "true" if meta_ok else "false",
                 elapsed_ms,
             )
@@ -635,7 +631,7 @@ class CandidateVerifier:
                 replace(
                     hit,
                     verify_score=score,
-                    verify_status=effective_verdict,
+                    verify_status=verdict,
                     verify_backend=used_backend,
                     verify_tier=tier,
                     confirmed=confirmed,

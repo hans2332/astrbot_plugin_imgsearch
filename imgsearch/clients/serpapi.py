@@ -93,7 +93,7 @@ def _candidates(data: dict, *, lens: bool = False) -> list[SearchHit]:
                 if hit:
                     if lens and row.get("exact_matches") is True:
                         hit = replace(hit, match_basis="Lens 提示有精确匹配可查")
-                    hits.setdefault(hit.url, hit)
+                    hits.setdefault(hit.url or hit.image_url, hit)
     if not hits and any(groups):
         raise EngineError(EngineFailure.RESPONSE)
     return list(hits.values())

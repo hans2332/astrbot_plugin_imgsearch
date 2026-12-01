@@ -7,7 +7,9 @@ from urllib.parse import urlsplit
 import httpx
 
 from ..engines import EngineError, EngineFailure, SearchHit, SearchImage
-from .common import follow_pages, parse_page, similarity, submit_image_form, submit_url_form, web_url
+from .common import (
+    follow_pages, parse_page, separate_media_source, similarity, submit_image_form, submit_url_form, web_url,
+)
 
 
 class IQDB:
@@ -63,12 +65,13 @@ class IQDB:
             thumbnail = link.select_one("img[src]")
             thumbnail_url = web_url(thumbnail.get("src"), origin) if thumbnail else ""
             title = link.get_text(" ", strip=True)
-            hits.append(SearchHit(
+            hit = SearchHit(
                 title or f"IQDB 匹配 · {urlsplit(url).hostname}",
                 url,
                 score,
                 thumbnail_url or None,
-            ))
+            )
+            hits.append(separate_media_source(hit))
         if not (hits or empty):
             raise EngineError(EngineFailure.RESPONSE, branch="result_tables")
         return hits

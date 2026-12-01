@@ -40,6 +40,7 @@ from .imgsearch.webui.server import WebUI
 
 TOOL_NAME = "multi_engine_image_search"
 HANDLED = "astrbot_plugin_imgsearch.handled"
+FILE_ATTACHMENT = "astrbot_plugin_imgsearch.file_attachment"
 SOURCE_INTENT_KEYWORDS = (
     "出自哪里", "出自哪儿", "出自哪", "出处", "来源", "原图",
     "画师", "谁画的", "作者是谁", "哪个作品", "哪部作品", "哪部番", "什么番",
@@ -124,20 +125,19 @@ class ImgSearchPlugin(Star):
         )
         return entry.attachment if entry else None
 
-    async def _resolve_attachment(self, event: AstrMessageEvent) -> Attachment | None:
-        attachment = find_attachment(event)
-        if attachment is None or not attachment.from_file or attachment.content is not None:
+    async def _resolve_attachment(self, event: AstrMessageEvent, attachment: Attachment) -> Attachment:
+        if not attachment.from_file:
             return attachment
-        cached = self._context_latest(event)
+        cached = event.get_extra(FILE_ATTACHMENT)
         if (
-            cached is not None
-            and cached.from_file
-            and cached.content is not None
+            isinstance(cached, Attachment)
             and cached.reference == attachment.reference
             and cached.candidate == attachment.candidate
         ):
             return cached
-        return await cache_file_attachment(attachment)
+        resolved = await cache_file_attachment(attachment)
+        event.set_extra(FILE_ATTACHMENT, resolved)
+        return resolved
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def observe_image_context(self, event: AstrMessageEvent) -> None:
@@ -146,16 +146,21 @@ class ImgSearchPlugin(Star):
             return
         if not event.get_sender_id() or event.get_sender_id() == event.get_self_id():
             return
-        attachment = await self._resolve_attachment(event)
-        if attachment is not None:
-            self.image_context.record(
-                event.unified_msg_origin,
-                event.get_sender_id(),
-                attachment,
-                max_images=int(self._number("image_context_max_images", 20, 1, 100)),
-                ttl_seconds=self._number("image_context_ttl_seconds", 0, 0),
-                max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
-            )
+        attachment = find_attachment(event)
+        if attachment is None:
+            return
+        try:
+            attachment = await self._resolve_attachment(event, attachment)
+        except ImageError:
+            return
+        self.image_context.record(
+            event.unified_msg_origin,
+            event.get_sender_id(),
+            attachment,
+            max_images=int(self._number("image_context_max_images", 20, 1, 100)),
+            ttl_seconds=self._number("image_context_ttl_seconds", 0, 0),
+            max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
+        )
 
     @staticmethod
     def _matches_source_intent(text: str) -> bool:
@@ -345,9 +350,17 @@ class ImgSearchPlugin(Star):
         is_keyword_flow = selection is not None or (
             text in names and (self._key(event) in self.sessions or find_attachment(event) is not None)
         )
+        direct = find_attachment(event)
+        try:
+            attachment = await self._resolve_attachment(event, direct) if direct is not None else None
+        except ImageError as exc:
+            event.set_extra(HANDLED, True)
+            event.stop_event()
+            await self._say(event, str(exc))
+            return
         if not is_keyword_flow and self._matches_source_intent(text):
-            direct = find_attachment(event)
-            attachment = await self._resolve_attachment(event) if direct is not None else self._context_latest(event)
+            if direct is None:
+                attachment = self._context_latest(event)
             if attachment is None:
                 return
             event.set_extra(HANDLED, True)
@@ -368,8 +381,6 @@ class ImgSearchPlugin(Star):
         event.stop_event()
         selection = text if selection is None else selection
         key = self._key(event)
-        direct = find_attachment(event)
-        attachment = await self._resolve_attachment(event) if direct is not None else None
         pending = self.sessions.get(key)
         enabled = self._enabled()
         if not enabled:
@@ -437,7 +448,11 @@ class ImgSearchPlugin(Star):
             yield "以图搜图工具已关闭。"
             return
         direct = find_attachment(event)
-        attachment = await self._resolve_attachment(event) if direct is not None else self._context_latest(event)
+        try:
+            attachment = await self._resolve_attachment(event, direct) if direct is not None else self._context_latest(event)
+        except ImageError as exc:
+            yield str(exc)
+            return
         if attachment is None:
             yield "请发送图片，或引用一条图片消息。"
             return
