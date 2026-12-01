@@ -128,3 +128,111 @@ def test_t05_gray_refinement_keeps_full_scores(runtime, failure, caplog):
     with caplog.at_level("INFO"):
         asyncio.run(scenario())
     assert ("outcome=timeout" if failure == "hard_budget" else "stage=verify_partial") in caplog.text
+
+
+@pytest.mark.parametrize("case", [
+    "count", "duplicate", "missing", "bool_index", "out_of_range",
+    "dimension", "nan", "inf", "zero", "non_numeric",
+])
+def test_t06_api_rejects_invalid_embedding_response(runtime, monkeypatch, case):
+    import json
+    import httpx
+
+    verify = import_module(VERIFY_MOD)
+    rows = [{"index": 0, "embedding": [3, 4]}, {"index": 1, "embedding": [4, 3]}]
+    if case == "count":
+        rows.pop()
+    elif case == "missing":
+        rows[1].pop("index")
+    elif case in {"duplicate", "bool_index", "out_of_range"}:
+        rows[1]["index"] = {"duplicate": 0, "bool_index": True, "out_of_range": 2}[case]
+    else:
+        rows[1]["embedding"] = {
+            "dimension": [1, 0, 0], "nan": [float("nan"), 0],
+            "inf": [float("inf"), 0], "zero": [0, 0], "non_numeric": ["1", 0],
+        }[case]
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, content=json.dumps({"output": {"embeddings": rows}}),
+    ))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client(transport=transport, **opts))
+    backend = verify.ApiEmbeddingBackend("fixture", "https://embedding.invalid/api", "")
+    image = _make_png("query")
+    with pytest.raises(ValueError):
+        asyncio.run(backend.embed_batch([image, image]))
+
+
+def test_t06_api_converts_webp_restores_order_and_rejects_dimension_change(runtime, monkeypatch):
+    import base64
+    import json
+    from io import BytesIO
+
+    import httpx
+    from PIL import Image
+
+    verify = import_module(VERIFY_MOD)
+    input_image = BytesIO()
+    Image.new("RGB", (8, 8), "red").save(input_image, format="WEBP")
+    webp = input_image.getvalue()
+    sent = []
+
+    def response(request):
+        contents = json.loads(request.content)["input"]["contents"]
+        sent.extend(item["image"] for item in contents)
+        rows = [{"index": 1, "embedding": [0, 4]}, {"index": 0, "embedding": [3, 0]}]
+        if len(contents) == 1:
+            rows = [{"index": 0, "embedding": [1, 0, 0]}]
+        return httpx.Response(200, json={"output": {"embeddings": rows}})
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(response)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client(transport=transport, **opts))
+    backend = verify.ApiEmbeddingBackend("fixture", "https://embedding.invalid/api", "")
+
+    async def scenario():
+        assert await backend.embed_batch([webp, _make_png("query")]) == [[1.0, 0.0], [0.0, 1.0]]
+        mime, b64 = sent[0].split(",", 1)
+        assert mime in {"data:image/jpeg;base64", "data:image/png;base64"}
+        with Image.open(BytesIO(base64.b64decode(b64))) as converted:
+            assert converted.format in {"PNG", "JPEG"}
+            assert converted.size == (8, 8)
+        with pytest.raises(ValueError):
+            await backend.embed_batch([webp])
+
+    asyncio.run(scenario())
+
+
+def test_t06_dimension_mismatch_uses_fallback_instead_of_zero_score(runtime, monkeypatch):
+    import httpx
+
+    engines = import_module(ENGINES_MOD)
+    verify = import_module(VERIFY_MOD)
+    vectors = iter(([1, 0], [1, 0, 0]))
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"output": {"embeddings": [
+        {"index": 0, "embedding": next(vectors)},
+    ]}}))
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: client(transport=transport, **opts))
+    image = _make_png("query")
+
+    async def fetch(url):
+        return image
+
+    class Local:
+        name = "local-fixture"
+
+        async def embed_batch(self, batch):
+            return [[1.0, 0.0] for _ in batch]
+
+    async def scenario():
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(api_key="fixture", api_url="https://embedding.invalid/api"),
+            verify.ImageFetcher(fetch_fn=fetch), image, local_backend=Local(),
+        )
+        hit, = await verifier.verify_hits("fixture", [
+            engines.SearchHit("候选", "", thumbnail="https://thumb.invalid/hit"),
+        ])
+        assert (hit.verify_status, hit.verify_score, hit.verify_backend) == ("confirmed", 1.0, "local-fixture")
+
+    asyncio.run(scenario())

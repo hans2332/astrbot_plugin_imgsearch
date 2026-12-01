@@ -61,7 +61,7 @@ def _l2_normalize(vec: np.ndarray) -> list[float]:
 
 def _cosine(a: list[float], b: list[float]) -> float:
     if len(a) != len(b) or not a:
-        return 0.0
+        raise ValueError("embedding_dimension_mismatch")
     return float(np.dot(np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32)))
 
 
@@ -108,21 +108,17 @@ def _three_views(data: bytes) -> list[bytes]:
 
 
 def _to_data_uri(data: bytes) -> str:
-    try:
-        with PillowImage.open(BytesIO(data)) as raw:
-            fmt = (raw.format or "").upper()
-            if fmt in {"JPEG", "PNG", "WEBP", "BMP"}:
-                mime = f"image/{fmt.lower()}"
-                encoded = base64.b64encode(data).decode("ascii")
-                return f"data:{mime};base64,{encoded}"
+    # 通义视觉旧版模型接受 JPG、PNG、BMP，其他图片转为 JPEG。
+    with PillowImage.open(BytesIO(data)) as raw:
+        fmt = (raw.format or "").upper()
+        if fmt not in {"JPEG", "PNG", "BMP"}:
             img = ImageOps.exif_transpose(raw).convert("RGB")
             buf = BytesIO()
             img.save(buf, format="JPEG", quality=92)
-            encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-            return f"data:image/jpeg;base64,{encoded}"
-    except Exception:
-        encoded = base64.b64encode(data).decode("ascii")
-        return f"data:image/jpeg;base64,{encoded}"
+            data = buf.getvalue()
+            fmt = "JPEG"
+    encoded = base64.b64encode(data).decode("ascii")
+    return f"data:image/{fmt.lower()};base64,{encoded}"
 
 
 @dataclass
@@ -394,6 +390,7 @@ class ApiEmbeddingBackend:
         self._api_key = api_key.strip()
         self._api_url = api_url.strip()
         self._model = model.strip() or "tongyi-embedding-vision-flash"
+        self._dimension: int | None = None
 
     @property
     def name(self) -> str:
@@ -408,7 +405,7 @@ class ApiEmbeddingBackend:
             return []
         if not self.enabled:
             raise RuntimeError("api_not_configured")
-        contents = [{"image": _to_data_uri(data)} for data in images]
+        contents = await asyncio.to_thread(lambda: [{"image": _to_data_uri(data)} for data in images])
         payload = {"model": self._model, "input": {"contents": contents}}
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -419,17 +416,36 @@ class ApiEmbeddingBackend:
                 response = await client.post(self._api_url, json=payload, headers=headers)
                 response.raise_for_status()
                 body = response.json()
-        embeddings = (body.get("output") or {}).get("embeddings")
+        output = body.get("output") if isinstance(body, dict) else None
+        embeddings = output.get("embeddings") if isinstance(output, dict) else None
         if not isinstance(embeddings, list) or len(embeddings) != len(images):
-            raise ValueError("invalid_embedding_response")
-        ordered = sorted(embeddings, key=lambda item: item.get("index", 0))
-        result = []
-        for item in ordered:
-            vec = item.get("embedding")
-            if not isinstance(vec, list) or not vec:
-                raise ValueError("empty_embedding")
-            result.append(_l2_normalize(np.asarray(vec, dtype=np.float32)))
-        return result
+            raise ValueError("invalid_embedding_count")
+
+        indexed: dict[int, list[float]] = {}
+        dimension = self._dimension
+        for item in embeddings:
+            index = item.get("index") if isinstance(item, dict) else None
+            if type(index) is not int or not 0 <= index < len(images) or index in indexed:
+                raise ValueError("invalid_embedding_index")
+            values = item.get("embedding")
+            if not isinstance(values, list) or not values or any(type(x) not in (int, float) for x in values):
+                raise ValueError("invalid_embedding_values")
+            if dimension is None:
+                dimension = len(values)
+            if len(values) != dimension:
+                raise ValueError("embedding_dimension_mismatch")
+            try:
+                vector = np.asarray(values, dtype=np.float64)
+            except OverflowError:
+                raise ValueError("invalid_embedding_values") from None
+            if not np.isfinite(vector).all():
+                raise ValueError("nonfinite_embedding")
+            scale = np.max(np.abs(vector))
+            if scale == 0:
+                raise ValueError("zero_embedding")
+            indexed[index] = _l2_normalize(vector / scale)
+        self._dimension = dimension
+        return [indexed[index] for index in range(len(images))]
 
 
 class CandidateVerifier:
