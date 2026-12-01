@@ -21,7 +21,7 @@
 | `llm_tool_enabled` | `true` | 自然语言搜图工具开关 |
 | `session_timeout_seconds` | `120` | 等待用户选择引擎的秒数 |
 | `engine_timeout_seconds` | `25` | 单个引擎请求的超时秒数 |
-| `image_similarity_threshold` | `0.90` | 待搜图片与消息附件的 dHash 校验阈值，范围 0 至 1 |
+| `identity_threshold` | `0.90` | 本地 DINOv2-S 比较参考图与待搜图的余弦阈值，范围 0 至 1 |
 | `image_context_enabled` | `true` | 会话图片上下文开关：记住本会话最近的图片，未带图搜图时回退使用最近一张 |
 | `image_context_max_images` | `20` | 每个会话最多记住的图片数 |
 | `image_context_ttl_seconds` | `0` | 会话图片上下文保留时长（秒），0 表示不过期 |

@@ -210,7 +210,7 @@ def test_load_and_register(runtime):
     assert "默认组合" in tool.description
     assert instance.config["engine_timeout_seconds"] == 25
     assert instance.config["session_timeout_seconds"] == 120
-    assert instance.config["image_similarity_threshold"] == 0.90
+    assert instance.config["identity_threshold"] == 0.90
     assert len(instance.config["engine_enabled"]) == len(instance.config["engine_aliases"]) == 7
     assert instance.config["image_context_enabled"] is True
     assert instance.config["image_context_max_images"] == 20

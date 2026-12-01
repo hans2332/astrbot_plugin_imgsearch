@@ -37,6 +37,7 @@ from .imgsearch.images import (
     verified_image,
 )
 from .imgsearch.sessions import PendingImage, PendingSessions, SessionKey
+from .imgsearch.settings import identity_threshold
 from .imgsearch.verify import CandidateVerifier, ImageFetcher, VerifyConfig
 from .imgsearch.webui.server import WebUI
 
@@ -82,6 +83,12 @@ class ImgSearchPlugin(Star):
         self.webui = WebUI(self.config, self.engines)
 
     async def initialize(self):
+        # AstrBot 会先补齐 schema 默认值，用 null 才能区分旧配置和显式设置的 0.90。
+        if isinstance(self.config, AstrBotConfig) and self.config.get("identity_threshold") is None:
+            try:
+                self.config.save_config({"identity_threshold": identity_threshold(self.config)})
+            except OSError as exc:
+                logger.warning("图片同一性阈值迁移保存失败（%s）", type(exc).__name__)
         await self.webui.start()
 
     async def terminate(self):
@@ -198,11 +205,6 @@ class ImgSearchPlugin(Star):
             top_k=int(self._number("verify_top_k", 3, 1, 10)),
             plugin_data_dir=self._plugin_data_dir(),
         )
-
-    def _identity_threshold(self) -> float:
-        if "identity_threshold" in self.config:
-            return self._number("identity_threshold", 0.90, 0, 1)
-        return self._number("image_similarity_threshold", 0.90, 0, 1)
 
     @staticmethod
     def _image_digest(content: bytes) -> str:
@@ -325,7 +327,7 @@ class ImgSearchPlugin(Star):
                 else:
                     ref_vec = await reference_embedding(attachment, verifier, search_id)
                 image = await verified_image(
-                    attachment, ref_vec, self._identity_threshold(), verifier, search_id,
+                    attachment, ref_vec, identity_threshold(self.config), verifier, search_id,
                     candidate_image=candidate_image,
                 )
         except ImageError as exc:
