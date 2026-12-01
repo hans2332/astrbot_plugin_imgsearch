@@ -1,4 +1,4 @@
-"""AstrBot 关键词和 LLM 搜图入口。"""
+"""AstrBot 关键词、自然语言直接触发和 LLM 工具入口。"""
 
 import asyncio
 import hashlib
@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
-
-import httpx
 
 from astrbot.api import AstrBotConfig, ToolSet, llm_tool, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -39,7 +37,7 @@ from .imgsearch.images import (
 )
 from .imgsearch.sessions import PendingImage, PendingSessions, SessionKey
 from .imgsearch.settings import identity_threshold
-from .imgsearch.verify import CandidateVerifier, ImageFetcher, VerifyConfig
+from .imgsearch.verify import CandidateVerifier, ImageFetcher, LocalDINOv2Backend, VerifyConfig, local_model_file
 from .imgsearch.webui.server import WebUI
 
 TOOL_NAME = "multi_engine_image_search"
@@ -88,6 +86,7 @@ class ImgSearchPlugin(Star):
         self.engines.register(SerpApi)
         self.sessions = PendingSessions()
         self.image_context = ImageContext()
+        self._local_backend: LocalDINOv2Backend | None = None
         self._search_deliveries: dict[tuple[str, str, str], _SearchDelivery] = {}
         self.webui = WebUI(self.config, self.engines)
 
@@ -103,6 +102,7 @@ class ImgSearchPlugin(Star):
     async def terminate(self):
         self.sessions.clear()
         self.image_context.clear()
+        self._local_backend = None
         self._search_deliveries.clear()
         await self.webui.stop()
 
@@ -172,6 +172,7 @@ class ImgSearchPlugin(Star):
         attachment = find_attachment(event)
         if attachment is None:
             return
+        arrival = self.image_context.mark_arrival()
         try:
             attachment = await self._resolve_attachment(event, attachment)
         except ImageError:
@@ -183,6 +184,7 @@ class ImgSearchPlugin(Star):
             max_images=int(self._number("image_context_max_images", 20, 1, 100)),
             ttl_seconds=self._number("image_context_ttl_seconds", 0, 0),
             max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
+            arrival=arrival,
         )
 
     def _matches_source_intent(self, event: AstrMessageEvent, text: str) -> bool:
@@ -224,6 +226,12 @@ class ImgSearchPlugin(Star):
             top_k=int(self._number("verify_top_k", 3, 1, 10)),
             plugin_data_dir=self._plugin_data_dir(),
         )
+
+    def _local_backend_for(self, config: VerifyConfig) -> LocalDINOv2Backend:
+        model = local_model_file(config.local_model_path, config.plugin_data_dir)
+        if self._local_backend is None or self._local_backend.model_path != model:
+            self._local_backend = LocalDINOv2Backend(str(model))
+        return self._local_backend
 
     @staticmethod
     def _image_digest(content: bytes) -> str:
@@ -307,10 +315,11 @@ class ImgSearchPlugin(Star):
         event: AstrMessageEvent,
         attachment: Attachment,
         engines: list[Engine],
-        reference: asyncio.Task[int] | None = None,
+        reference: asyncio.Task[list[float] | None] | None = None,
         search_id: str = "",
         *,
         candidate_image: SearchImage | None = None,
+        reference_model_path: Path | None = None,
         started: float | None = None,
     ) -> bool:
         search_id = search_id or uuid4().hex[:12]
@@ -331,12 +340,14 @@ class ImgSearchPlugin(Star):
             log_stage(search_id, "ack_send", started)
         proxy = self.config.get("proxy", "").strip() or None
         fetcher = ImageFetcher(proxy=proxy)
-        verifier = CandidateVerifier(self._verify_config(), fetcher)
+        config = self._verify_config()
+        local = self._local_backend_for(config)
+        verifier = CandidateVerifier(config, fetcher, local_backend=local)
         image_ready = False
         try:
             async with asyncio.timeout(None if prep_deadline is None else max(0, prep_deadline - monotonic())):
                 waiting = monotonic()
-                if reference:
+                if reference is not None and reference_model_path == local.model_path:
                     try:
                         ref_vec = await asyncio.shield(reference)
                     finally:
@@ -373,26 +384,9 @@ class ImgSearchPlugin(Star):
                 soft_deadline=soft_deadline,
                 verifier=verifier,
             )
-        await send_results(
-            event, results, fetch_image=self._fetch_thumbnail, image_fetcher=fetcher, search_id=search_id,
-        )
+        await send_results(event, results, image_fetcher=fetcher, search_id=search_id)
         log_stage(search_id, "total", started)
         return image_ready
-
-    async def _fetch_thumbnail(self, url: str) -> bytes | None:
-        """下载引擎结果的缩略图供转发节点展示；任何失败都返回 None，只影响展示。"""
-        try:
-            proxy = self.config.get("proxy", "").strip() or None
-            async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
-                response = await asyncio.wait_for(client.get(url), timeout=10)
-            if response.status_code != 200:
-                return None
-            if not response.headers.get("content-type", "").startswith("image/"):
-                return None
-            content = response.content
-            return content if 0 < len(content) <= 2_000_000 else None
-        except Exception:
-            return None
 
     @filter.custom_filter(ImageSearchFilter)
     async def on_image_search_message(self, event: AstrMessageEvent) -> None:
@@ -451,9 +445,11 @@ class ImgSearchPlugin(Star):
                 await self._say(event, "请同时发送图片，或引用一条图片消息。")
                 return
             search_id = uuid4().hex[:12]
-            verifier = CandidateVerifier(self._verify_config(), ImageFetcher())
+            config = self._verify_config()
+            local = self._local_backend_for(config)
+            verifier = CandidateVerifier(config, ImageFetcher(), local_backend=local)
             reference = asyncio.create_task(reference_embedding(attachment, verifier, search_id))
-            pending = PendingImage(attachment, reference, search_id)
+            pending = PendingImage(attachment, reference, search_id, local.model_path)
             self.sessions.put(key, pending, self._number("session_timeout_seconds", 120, 0.001))
             try:
                 await asyncio.shield(reference)
@@ -485,7 +481,10 @@ class ImgSearchPlugin(Star):
         if attachment is not None:
             await self._search(event, attachment, [engine])
         else:
-            await self._search(event, pending.attachment, [engine], pending.reference, pending.search_id)
+            await self._search(
+                event, pending.attachment, [engine], pending.reference, pending.search_id,
+                reference_model_path=pending.reference_model_path,
+            )
 
     @filter.on_llm_request()
     async def configure_tool_for_request(self, event: AstrMessageEvent, request: ProviderRequest) -> None:

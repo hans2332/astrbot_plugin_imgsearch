@@ -80,8 +80,8 @@ def test_hosted_once_and_shared_with_url_engines(runtime, monkeypatch):
     ))
     assert calls == ["api.imgbb.com"]  # 两个引擎只触发一次图床上传
     assert url_engine.seen_urls == [HOSTED]
-    # 不支持链接的引擎忽略链接、照旧上传文件内容（客户端自行决定）。
-    assert upload_engine.seen_urls == [HOSTED]
+    # 文件型引擎直接收到原图，独立于图床链接。
+    assert upload_engine.seen_urls == [None]
     assert all(result.error is None and result.hits for result in results)
 
 
@@ -414,3 +414,111 @@ def test_lens_uses_public_url_without_claiming_verified_source(runtime, monkeypa
     )
     hit, = result.hits
     assert hit.match_basis and hit.match_level == "unverified" and not hit.verified_source
+
+
+@pytest.mark.parametrize("reason", ["RATE_LIMIT", "CREDENTIALS", "CAPTCHA", "IMAGE_URL", "connect"])
+def test_t14_file_fallback_only_for_recoverable_url_failures(runtime, reason):
+    module = importlib.import_module(MODULE)
+    engine = StubEngine("retry", url_capable=True)
+
+    async def search(image, *_args):
+        engine.seen_images.append(image)
+        if image.image_url:
+            if reason == "connect":
+                raise httpx.ConnectError("connection reset")
+            raise module.EngineError(module.EngineFailure[reason])
+        return []
+
+    engine.search = search
+    result, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "q.png", image_url=SOURCE_URL),
+        proxy=None, timeout=1, credentials={},
+    ))
+    if reason in {"IMAGE_URL", "connect"}:
+        assert engine.seen_urls == [SOURCE_URL, None]
+        assert result.error is None
+    else:
+        assert engine.seen_urls == [SOURCE_URL]
+        assert result.error == module.EngineFailure[reason].value
+
+
+def test_t15_file_engines_overlap_one_upload_and_reduce_round_time(runtime, monkeypatch):
+    from time import monotonic
+
+    module = importlib.import_module(MODULE)
+    timeline = []
+
+    async def slow_upload(*_args):
+        timeline.append("upload-start")
+        await asyncio.sleep(0.22)
+        timeline.append("upload-end")
+        return HOSTED
+
+    async def scenario():
+        async def file_search(image, *_args):
+            timeline.append("file-start")
+            await asyncio.sleep(0.18)
+            return []
+
+        async def link_search(image, *_args):
+            assert image.image_url == HOSTED
+            timeline.append("link-start")
+            return []
+
+        file_engine = StubEngine("file", url_capable=False)
+        first = StubEngine("link-one", url_capable=True)
+        second = StubEngine("link-two", url_capable=True)
+        file_engine.search = file_search
+        first.search = second.search = link_search
+        started = monotonic()
+        results = await module.search_engines(
+            [file_engine, first, second], module.SearchImage(IMAGE, "image/png", "q.png"),
+            proxy=None, timeout=2, credentials={}, image_host=True, image_host_key="fixture",
+        )
+        print(f"T15 round_ms={(monotonic() - started) * 1000:.1f}")
+        assert all(not result.error for result in results)
+        assert timeline.count("upload-start") == 1
+        assert timeline.index("file-start") < timeline.index("upload-end")
+        assert timeline.index("upload-end") < timeline.index("link-start")
+        assert timeline.count("link-start") == 2
+
+    monkeypatch.setattr(module, "upload_imgbb", slow_upload)
+    asyncio.run(scenario())
+
+
+def test_t15_search_cancellation_reaps_upload_and_file_engine(runtime, monkeypatch):
+    module = importlib.import_module(MODULE)
+
+    async def scenario():
+        await_upload = asyncio.Event()
+        cleaned = []
+
+        async def upload(*_args):
+            await_upload.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cleaned.append("upload")
+
+        async def file_search(*_args):
+            try:
+                await asyncio.Future()
+            finally:
+                cleaned.append("file")
+
+        file_engine = StubEngine("file", url_capable=False)
+        file_engine.search = file_search
+        monkeypatch.setattr(module, "upload_imgbb", upload)
+        task = asyncio.create_task(module.search_engines(
+            [file_engine, StubEngine("url", url_capable=True)],
+            module.SearchImage(IMAGE, "image/png", "q.png"), proxy=None,
+            timeout=2, credentials={}, image_host=True, image_host_key="fixture",
+            soft_deadline=0.2,
+        ))
+        await await_upload.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert sorted(cleaned) == ["file", "upload"]
+
+    asyncio.run(scenario())

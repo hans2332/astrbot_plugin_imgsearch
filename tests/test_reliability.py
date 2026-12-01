@@ -94,7 +94,7 @@ def test_t05_gray_refinement_keeps_full_scores(runtime, failure, caplog):
             name = "fixture-api"
 
             async def embed_batch(self, images):
-                if len(images) == 3:
+                if any(image not in {query, gray} for image in images):
                     if failure == "hard_budget":
                         await asyncio.sleep(0.3)
                     raise TimeoutError("gray refinement")

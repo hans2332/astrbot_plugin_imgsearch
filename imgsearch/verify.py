@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, replace
 from io import BytesIO
 from pathlib import Path
+from threading import Lock
 from time import monotonic
 from urllib.parse import urljoin
 
@@ -16,11 +17,13 @@ from bs4 import BeautifulSoup
 from PIL import Image as PillowImage
 from PIL import ImageOps
 
+from .candidate_http import CandidateDestinationError, stream_candidate
 from .clients.common import is_image_file_url, is_media_file_url, web_url
 from .engines import SearchHit
 
 FETCH_TIMEOUT_SECONDS = 10
 API_TIMEOUT_SECONDS = 15
+LOCAL_MODEL_RETRY_SECONDS = 1
 MAX_PREVIEW_BYTES = 2_000_000
 MAX_HTML_BYTES = 262_144
 
@@ -193,20 +196,20 @@ class ImageFetcher:
                 return None
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
-                async with httpx.AsyncClient(
-                    proxy=self.proxy, timeout=None, trust_env=False, follow_redirects=True,
-                ) as client:
-                    async with client.stream("GET", url) as response:
-                        if response.status_code != 200:
+                async with stream_candidate(url, self.proxy) as response:
+                    if response.status_code != 200:
+                        return None
+                    if not self._record_media_response(url, response).startswith("image/"):
+                        return None
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_PREVIEW_BYTES:
                             return None
-                        if not self._record_media_response(url, response).startswith("image/"):
-                            return None
-                        buf = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            buf.extend(chunk)
-                            if len(buf) > MAX_PREVIEW_BYTES:
-                                return None
-                        return bytes(buf) if buf else None
+                    return bytes(buf) if buf else None
+        except CandidateDestinationError as exc:
+            logger.info("搜图 stage=candidate_destination outcome=rejected reason=%s", exc)
+            return None
         except Exception:
             return None
 
@@ -226,31 +229,31 @@ class ImageFetcher:
             return None
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
-                async with httpx.AsyncClient(
-                    proxy=self.proxy, timeout=None, trust_env=False, follow_redirects=True,
-                ) as client:
-                    async with client.stream("GET", page_url) as response:
-                        if response.status_code != 200:
-                            return None
-                        ct = self._record_media_response(page_url, response)
-                        if ct.startswith("image/"):
-                            buf = bytearray()
-                            async for chunk in response.aiter_bytes():
-                                buf.extend(chunk)
-                                if len(buf) > MAX_PREVIEW_BYTES:
-                                    return None
-                            return bytes(buf) if buf else None
-                        if "html" not in ct:
-                            return None
+                async with stream_candidate(page_url, self.proxy) as response:
+                    if response.status_code != 200:
+                        return None
+                    ct = self._record_media_response(page_url, response)
+                    if ct.startswith("image/"):
                         buf = bytearray()
                         async for chunk in response.aiter_bytes():
                             buf.extend(chunk)
-                            if len(buf) >= MAX_HTML_BYTES:
-                                break
-                        html_text = bytes(buf[:MAX_HTML_BYTES]).decode(
-                            response.encoding or "utf-8", errors="replace",
-                        )
-                        final_url = str(response.url)
+                            if len(buf) > MAX_PREVIEW_BYTES:
+                                return None
+                        return bytes(buf) if buf else None
+                    if "html" not in ct:
+                        return None
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) >= MAX_HTML_BYTES:
+                            break
+                    html_text = bytes(buf[:MAX_HTML_BYTES]).decode(
+                        response.encoding or "utf-8", errors="replace",
+                    )
+                    final_url = str(response.url)
+        except CandidateDestinationError as exc:
+            logger.info("搜图 stage=candidate_destination outcome=rejected reason=%s", exc)
+            return None
         except Exception:
             return None
         og_url = extract_og_image(html_text, final_url)
@@ -315,56 +318,54 @@ class VerifyConfig:
     plugin_data_dir: Path | None = None
 
 
+def local_model_file(model_path: str, plugin_data_dir: Path | None) -> Path:
+    path = Path(model_path)
+    if not path.is_absolute():
+        path = (plugin_data_dir or Path(__file__).resolve().parent.parent) / path
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError):
+        return path.absolute()
+
+
 class LocalDINOv2Backend:
     """本地 ONNX Runtime DINOv2-S 向量后端。"""
 
     name = "local"
 
     def __init__(self, model_path: str, plugin_data_dir: Path | None = None):
-        self._raw_path = model_path
-        self._data_dir = plugin_data_dir
-        self._session = None
-        self._input_name = ""
-        self._failed = False
-        self._lock = asyncio.Lock()
-
-    def _resolve_path(self) -> Path:
-        candidate = Path(self._raw_path)
-        if candidate.is_absolute():
-            return candidate
-        if self._data_dir is not None:
-            return self._data_dir / candidate
-        return Path(__file__).resolve().parent.parent / candidate
+        self.model_path = local_model_file(model_path, plugin_data_dir)
+        self._loaded_model = None
+        self._retry_at = 0.0
+        self._lock = Lock()
 
     def _load_sync(self):
         import onnxruntime as ort
 
-        path = self._resolve_path()
+        path = self.model_path
         if not path.is_file():
             raise FileNotFoundError(f"model not found: {path.name}")
         session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
         input_name = session.get_inputs()[0].name
         return session, input_name
 
-    async def _ensure_loaded(self) -> bool:
-        if self._session is not None:
-            return True
-        if self._failed:
-            return False
-        async with self._lock:
-            if self._session is not None:
-                return True
-            if self._failed:
-                return False
+    def _load_or_reuse(self):
+        # 在工作线程中持锁加载。等待方的 asyncio 任务取消时，其他任务仍能复用加载结果。
+        with self._lock:
+            if self._loaded_model is not None:
+                return self._loaded_model
+            if monotonic() < self._retry_at:
+                raise RuntimeError("local_model_unavailable")
             try:
-                self._session, self._input_name = await asyncio.to_thread(self._load_sync)
-                return True
+                self._loaded_model = self._load_sync()
             except Exception as exc:
-                self._failed = True
+                self._retry_at = monotonic() + LOCAL_MODEL_RETRY_SECONDS
                 logger.warning("本地 DINOv2 模型不可用（%s）", type(exc).__name__)
-                return False
+                raise RuntimeError("local_model_unavailable") from exc
+            return self._loaded_model
 
     def _infer_sync(self, images: list[bytes]) -> list[list[float]]:
+        session, input_name = self._load_or_reuse()
         arrays = []
         for data in images:
             with PillowImage.open(BytesIO(data)) as raw:
@@ -376,7 +377,7 @@ class LocalDINOv2Backend:
             arrays.append(arr)
         batch = np.stack(arrays, axis=0)
         batch = (batch - _IMAGENET_MEAN) / _IMAGENET_STD
-        output = self._session.run(None, {self._input_name: batch})[0]
+        output = session.run(None, {input_name: batch})[0]
         if output.ndim == 3:
             vectors = output[:, 0, :]
         else:
@@ -386,8 +387,6 @@ class LocalDINOv2Backend:
     async def embed_batch(self, images: list[bytes]) -> list[list[float]]:
         if not images:
             return []
-        if not await self._ensure_loaded():
-            raise RuntimeError("local_model_unavailable")
         return await asyncio.to_thread(self._infer_sync, images)
 
 
@@ -523,6 +522,7 @@ class CandidateVerifier:
             return self._query_full[key]
 
     async def _get_query_multi(self, backend: object) -> list[list[float]]:
+        full = await self._get_query_full(backend)
         key = id(backend)
         async with self._lock_for(("multi", key)):
             if key not in self._query_multi:
@@ -530,7 +530,7 @@ class CandidateVerifier:
                     raise RuntimeError("missing_query_bytes")
                 scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
                 views = await asyncio.to_thread(_three_views, scaled)
-                self._query_multi[key] = await self._embed(backend, views)
+                self._query_multi[key] = [full, *await self._embed(backend, views[1:])]
             return self._query_multi[key]
 
     def _thresholds(self, is_api: bool) -> tuple[float, float]:
@@ -566,11 +566,11 @@ class CandidateVerifier:
         if gray_indices:
             q_views = await self._get_query_multi(backend)
             crop_batches = await asyncio.to_thread(
-                lambda: [view for idx in gray_indices for view in _three_views(cand_images[idx])],
+                lambda: [view for idx in gray_indices for view in _three_views(cand_images[idx])[1:]],
             )
             c_view_vecs = await self._embed(backend, crop_batches)
             for pos, idx in enumerate(gray_indices):
-                c_views = c_view_vecs[pos * 3 : (pos + 1) * 3]
+                c_views = [c_fulls[idx], *c_view_vecs[pos * 2 : (pos + 1) * 2]]
                 best_multi = max(_cosine(qv, cv) for qv in q_views for cv in c_views)
                 final_score = max(outcomes[idx][0], best_multi)
                 verdict = "confirmed" if final_score >= confirmed_th else "gray"

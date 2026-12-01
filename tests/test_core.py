@@ -248,9 +248,17 @@ def test_serpapi_receives_only_verified_qq_image_urls(runtime, adapters, monkeyp
     searches = []
     client_class = httpx.AsyncClient
 
+    async def resolve(_loop, host, port, **_kwargs):
+        assert host == "result.example"
+        return [(0, 0, 0, "", ("93.184.215.14", port))]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", resolve)
+
     def mock(request):
         if request.url == url:
             return httpx.Response(200, content=image)
+        if request.headers["host"] == "result.example":
+            return httpx.Response(404)
         assert request.url.host == "serpapi.com"
         searches.append(request.url.params["image_url"])
         return httpx.Response(200, json={

@@ -32,12 +32,12 @@
     "default": false
   },
   "search_soft_deadline_seconds": {
-    "description": "QQ 搜图软截止（秒，0 等待全部引擎；无候选时最多再等 5 秒）",
+    "description": "QQ 搜图软截止（秒，从共享图床上传结束或无需上传时从引擎派发起算；到期后仅确认命中才提前交付，0 等待全部引擎）",
     "type": "int",
     "default": 20
   },
   "engine_timeout_seconds": {
-    "description": "单引擎超时（秒）",
+    "description": "单引擎总预算（秒，包含请求、回退重试与候选核验）",
     "type": "int",
     "default": 25
   },

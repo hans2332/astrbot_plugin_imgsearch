@@ -166,6 +166,18 @@ def _failure_reason(exc: Exception) -> str:
     return f"搜索失败（{type(exc).__name__}）"
 
 
+def _can_retry_as_file(exc: Exception) -> bool:
+    if isinstance(exc, EngineError):
+        if exc.reason in {EngineFailure.IMAGE, EngineFailure.IMAGE_URL}:
+            return True
+        # 部分 JSON 接口没有专门的取图错误码，IQDB 也可能只提供文件表单。
+        return exc.reason == EngineFailure.RESPONSE and exc.branch in {"", "form_url_input"}
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status in {400, 404, 405, 408, 415, 422} or status >= 500
+    return isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError))
+
+
 def _is_public_url(value: object) -> bool:
     return isinstance(value, str) and value.startswith(("https://", "http://"))
 
@@ -194,15 +206,15 @@ async def search_engines(
 ) -> list[EngineResult]:
     search_id = search_id or uuid4().hex[:12]
     started = monotonic()
-    upload_status = "skipped"
-    effective = image
     key = image_host_key.strip()
-    if (
+    should_upload = (
         image_host and key and image.content
         and not _is_imgbb_url(image.image_url)
         and any(getattr(engine, "supports_url_search", False) for engine in engines)
-    ):
-        # QQ 等来源的签名链接可能只对机器人可读，各引擎共用一次上传得到的直链。
+    )
+
+    async def prepare_url() -> SearchImage:
+        # QQ 等来源的签名链接可能只对机器人可读；链接型引擎共用这次上传。
         try:
             upload_budget = timeout if soft_deadline is None else min(timeout, soft_deadline + 5)
             async with asyncio.timeout(upload_budget):
@@ -213,17 +225,15 @@ async def search_engines(
             raise
         except Exception:
             hosted_url = ""
-        upload_status = "ok" if hosted_url else "failed"
-        if hosted_url:
-            effective = replace(image, image_url=hosted_url)
+        logger.info(
+            "搜图 %s stage=imgbb elapsed_ms=%.0f outcome=%s host=%s",
+            search_id, (monotonic() - started) * 1000,
+            "ok" if hosted_url else "failed", "i.ibb.co" if _is_imgbb_url(hosted_url) else "-",
+        )
+        return replace(image, image_url=hosted_url) if hosted_url else image
 
-    logger.info(
-        "搜图 %s stage=imgbb elapsed_ms=%.0f outcome=%s host=%s",
-        search_id, (monotonic() - started) * 1000, upload_status,
-        "i.ibb.co" if _is_imgbb_url(effective.image_url) else "-",
-    )
     secrets = [value for config in credentials.values() for value in config.values() if isinstance(value, str)]
-    secrets.extend([key, image.image_url or "", effective.image_url or ""])
+    secrets.extend([key, image.image_url or ""])
     if proxy:
         try:
             parsed = urlparse(proxy)
@@ -231,7 +241,7 @@ async def search_engines(
         except ValueError:
             pass
 
-    async def attempt(engine: Engine, target: SearchImage, number: int) -> EngineResult:
+    async def attempt(engine: Engine, target: SearchImage, number: int) -> tuple[EngineResult, bool]:
         started = monotonic()
         mode = "file"
         if getattr(engine, "requires_image_url", False) or (
@@ -273,32 +283,29 @@ async def search_engines(
             logger.warning(
                 "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=0 reason=%s detail=%s",
                 search_id, engine.id, number, mode, source, (monotonic() - started) * 1000,
-                reason, failure_detail(exc, last_response, secrets),
+                reason, failure_detail(exc, last_response, [*secrets, target.image_url or ""]),
             )
-            return EngineResult(engine, error=reason)
+            return EngineResult(engine, error=reason), mode == "url" and _can_retry_as_file(exc)
         logger.info(
             "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=%d raw_hits=%d",
             search_id, engine.id, number, mode, source, (monotonic() - started) * 1000, len(result.hits), raw_count,
         )
-        return result
+        return result, False
 
     async def run(engine: Engine) -> EngineResult:
+        target = image
+        if upload_task is not None and getattr(engine, "supports_url_search", False):
+            target = await asyncio.shield(upload_task)
         started = monotonic()
         attempts = 1
         deadline = asyncio.get_running_loop().time() + timeout
         try:
             async with asyncio.timeout_at(deadline):
-                result = await attempt(engine, effective, attempts)
-                if (
-                    result.error is not None
-                    and result.error != _TIMEOUT_REASON
-                    and getattr(engine, "supports_url_search", False)
-                    and not getattr(engine, "requires_image_url", False)
-                    and _is_public_url(effective.image_url)
-                ):
+                result, retry_as_file = await attempt(engine, target, attempts)
+                if retry_as_file and not getattr(engine, "requires_image_url", False):
                     # 引擎没能使用链接（例如抓取失败）时回退到文件直传，总预算不重置。
                     attempts += 1
-                    result = await attempt(engine, replace(image, image_url=None), attempts)
+                    result, _ = await attempt(engine, replace(image, image_url=None), attempts)
         except TimeoutError:
             logger.warning(
                 "搜图 %s engine=%s attempts=%d elapsed_ms=%.0f hits=0 reason=%s detail=TimeoutError: budget_exceeded",
@@ -344,13 +351,23 @@ async def search_engines(
     def _has_confirmed(result: EngineResult) -> bool:
         return any(is_confirmed(hit) for hit in result.hits)
 
-    if soft_deadline is None:
-        return await asyncio.gather(*(run(engine) for engine in engines))
-
-    deadline = monotonic() + soft_deadline
+    upload_task = asyncio.create_task(prepare_url()) if should_upload else None
+    if upload_task is None:
+        logger.info(
+            "搜图 %s stage=imgbb elapsed_ms=%.0f outcome=skipped host=%s",
+            search_id, (monotonic() - started) * 1000,
+            "i.ibb.co" if _is_imgbb_url(image.image_url) else "-",
+        )
     tasks = [asyncio.create_task(run(engine)) for engine in engines]
     pending = set(tasks)
     try:
+        if soft_deadline is None:
+            return await asyncio.gather(*tasks)
+
+        # 文件型引擎已开始工作。软截止仍从共享上传结束（成功或降级）时起算。
+        if upload_task is not None:
+            await asyncio.shield(upload_task)
+        deadline = monotonic() + soft_deadline
         while pending and (remaining := deadline - monotonic()) > 0:
             _, pending = await asyncio.wait(
                 pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED,
@@ -379,7 +396,9 @@ async def search_engines(
         )
         return results
     finally:
-        for task in tasks:
+        # 上传任务由整轮持有，单个引擎取消不能影响其他等待者。
+        owned_tasks = [*tasks, upload_task] if upload_task is not None else tasks
+        for task in owned_tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*owned_tasks, return_exceptions=True)
