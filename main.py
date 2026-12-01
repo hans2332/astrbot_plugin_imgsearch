@@ -1,4 +1,4 @@
-"""AstrBot 关键词和 LLM 搜图入口。"""
+"""AstrBot 关键词、自然语言直接触发和 LLM 工具入口。"""
 
 import asyncio
 import hashlib
@@ -8,8 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
-
-import httpx
 
 from astrbot.api import AstrBotConfig, ToolSet, llm_tool, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -317,7 +315,7 @@ class ImgSearchPlugin(Star):
         event: AstrMessageEvent,
         attachment: Attachment,
         engines: list[Engine],
-        reference: asyncio.Task[int] | None = None,
+        reference: asyncio.Task[list[float] | None] | None = None,
         search_id: str = "",
         *,
         candidate_image: SearchImage | None = None,
@@ -386,26 +384,9 @@ class ImgSearchPlugin(Star):
                 soft_deadline=soft_deadline,
                 verifier=verifier,
             )
-        await send_results(
-            event, results, fetch_image=self._fetch_thumbnail, image_fetcher=fetcher, search_id=search_id,
-        )
+        await send_results(event, results, image_fetcher=fetcher, search_id=search_id)
         log_stage(search_id, "total", started)
         return image_ready
-
-    async def _fetch_thumbnail(self, url: str) -> bytes | None:
-        """下载引擎结果的缩略图供转发节点展示；任何失败都返回 None，只影响展示。"""
-        try:
-            proxy = self.config.get("proxy", "").strip() or None
-            async with httpx.AsyncClient(proxy=proxy, timeout=None, trust_env=False) as client:
-                response = await asyncio.wait_for(client.get(url), timeout=10)
-            if response.status_code != 200:
-                return None
-            if not response.headers.get("content-type", "").startswith("image/"):
-                return None
-            content = response.content
-            return content if 0 < len(content) <= 2_000_000 else None
-        except Exception:
-            return None
 
     @filter.custom_filter(ImageSearchFilter)
     async def on_image_search_message(self, event: AstrMessageEvent) -> None:

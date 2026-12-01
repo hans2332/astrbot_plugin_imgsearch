@@ -12,7 +12,7 @@ SessionKey = tuple[str, str]
 @dataclass(frozen=True)
 class PendingImage:
     attachment: Attachment
-    reference: asyncio.Task[int]
+    reference: asyncio.Task[list[float] | None]
     search_id: str = ""
     reference_model_path: Path | None = None
 

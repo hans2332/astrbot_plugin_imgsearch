@@ -3,6 +3,7 @@
 import asyncio
 import sys
 from types import SimpleNamespace
+from typing import get_type_hints
 from unittest.mock import AsyncMock
 
 import numpy as np
@@ -11,6 +12,29 @@ import pytest
 from test_core import MODULE, adapters, fake_engines, plugin, sample  # noqa: F401
 from test_verify_and_present import ENGINES_MOD, VERIFY_MOD, _make_png
 from importlib import import_module
+
+
+def test_t19_qq_uses_shared_candidate_fetcher(adapters, fake_engines, monkeypatch, plugin):
+    from astrbot.api.message_components import Image
+
+    main = import_module(MODULE)
+    delivery = AsyncMock()
+    monkeypatch.setattr(main, "send_results", delivery)
+    asyncio.run(plugin.on_image_search_message(adapters("搜图 alpha", Image.fromBytes(sample()))))
+    delivery.assert_awaited_once()
+    options = delivery.await_args.kwargs
+    assert isinstance(options["image_fetcher"], import_module(VERIFY_MOD).ImageFetcher)
+    assert "fetch_image" not in options
+
+
+def test_t19_reference_tasks_are_typed_as_optional_vectors(runtime):
+    main = import_module(MODULE)
+    pending_hints = get_type_hints(main.PendingImage)
+    search_hints = get_type_hints(main.ImgSearchPlugin._search)
+    assert (pending_hints["reference"], search_hints["reference"]) == (
+        asyncio.Task[list[float] | None],
+        asyncio.Task[list[float] | None] | None,
+    )
 
 
 def test_t16_reuses_onnx_across_selection_path_changes_and_unload(runtime, adapters, tmp_path, monkeypatch):

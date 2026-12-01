@@ -1,4 +1,4 @@
-"""从消息附件独立读取参考图和实际待搜图，并校验 dHash。"""
+"""从消息附件独立读取参考图和待搜图，并用本地单视角向量校验。"""
 
 import asyncio
 from time import monotonic

@@ -558,11 +558,11 @@ function updateGuide(data) {
   byId("keyword-instructions").textContent = triggers
     ? "当前触发词为 " + triggers + "。发送图片和触发词，或引用图片发送触发词，再回复引擎名称、ID 或别名。也可以在同一条消息中点名引擎。"
     : "当前未配置触发词。可在全局配置添加触发词。";
-  badge(byId("tool-status"), config.llm_tool_enabled ? "已启用" : "停用", config.llm_tool_enabled ? "ok" : "off");
-  const namedExample = enabled.length ? "例如「用 " + enabled[0].name + " 搜这张图」。" : "";
-  byId("tool-instructions").textContent = config.llm_tool_enabled
-    ? "发送图片并问「这张图出自哪里？」。点名时使用相应引擎。" + namedExample
-    : "在全局配置启用 LLM 工具后，可发送图片并问「这张图出自哪里？」。";
+  badge(byId("tool-status"), config.llm_tool_enabled ? "LLM 工具已启用" : "LLM 工具已停用",
+    config.llm_tool_enabled ? "ok" : "off");
+  const namedExample = enabled.length ? "例如「用 " + enabled[0].name + " 查这张图的出处」。" : "";
+  byId("tool-instructions").textContent =
+    "随图或引用图片问「这张图出自哪里？」会由插件直接搜图。点名时使用相应引擎。" + namedExample;
 
   const table = byId("enabled-table");
   table.replaceChildren();
