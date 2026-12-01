@@ -174,6 +174,7 @@ class ImgSearchPlugin(Star):
         attachment = find_attachment(event)
         if attachment is None:
             return
+        arrival = self.image_context.mark_arrival()
         try:
             attachment = await self._resolve_attachment(event, attachment)
         except ImageError:
@@ -185,6 +186,7 @@ class ImgSearchPlugin(Star):
             max_images=int(self._number("image_context_max_images", 20, 1, 100)),
             ttl_seconds=self._number("image_context_ttl_seconds", 0, 0),
             max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
+            arrival=arrival,
         )
 
     def _matches_source_intent(self, event: AstrMessageEvent, text: str) -> bool:
