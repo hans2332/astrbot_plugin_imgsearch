@@ -166,6 +166,18 @@ def _failure_reason(exc: Exception) -> str:
     return f"搜索失败（{type(exc).__name__}）"
 
 
+def _can_retry_as_file(exc: Exception) -> bool:
+    if isinstance(exc, EngineError):
+        if exc.reason in {EngineFailure.IMAGE, EngineFailure.IMAGE_URL}:
+            return True
+        # 部分 JSON 接口没有专门的取图错误码，IQDB 也可能只提供文件表单。
+        return exc.reason == EngineFailure.RESPONSE and exc.branch in {"", "form_url_input"}
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status in {400, 404, 405, 408, 415, 422} or status >= 500
+    return isinstance(exc, (httpx.NetworkError, httpx.RemoteProtocolError))
+
+
 def _is_public_url(value: object) -> bool:
     return isinstance(value, str) and value.startswith(("https://", "http://"))
 
@@ -231,7 +243,7 @@ async def search_engines(
         except ValueError:
             pass
 
-    async def attempt(engine: Engine, target: SearchImage, number: int) -> EngineResult:
+    async def attempt(engine: Engine, target: SearchImage, number: int) -> tuple[EngineResult, bool]:
         started = monotonic()
         mode = "file"
         if getattr(engine, "requires_image_url", False) or (
@@ -275,12 +287,12 @@ async def search_engines(
                 search_id, engine.id, number, mode, source, (monotonic() - started) * 1000,
                 reason, failure_detail(exc, last_response, secrets),
             )
-            return EngineResult(engine, error=reason)
+            return EngineResult(engine, error=reason), mode == "url" and _can_retry_as_file(exc)
         logger.info(
             "搜图 %s engine=%s attempt=%d mode=%s source=%s elapsed_ms=%.0f hits=%d raw_hits=%d",
             search_id, engine.id, number, mode, source, (monotonic() - started) * 1000, len(result.hits), raw_count,
         )
-        return result
+        return result, False
 
     async def run(engine: Engine) -> EngineResult:
         started = monotonic()
@@ -288,17 +300,11 @@ async def search_engines(
         deadline = asyncio.get_running_loop().time() + timeout
         try:
             async with asyncio.timeout_at(deadline):
-                result = await attempt(engine, effective, attempts)
-                if (
-                    result.error is not None
-                    and result.error != _TIMEOUT_REASON
-                    and getattr(engine, "supports_url_search", False)
-                    and not getattr(engine, "requires_image_url", False)
-                    and _is_public_url(effective.image_url)
-                ):
+                result, retry_as_file = await attempt(engine, effective, attempts)
+                if retry_as_file and not getattr(engine, "requires_image_url", False):
                     # 引擎没能使用链接（例如抓取失败）时回退到文件直传，总预算不重置。
                     attempts += 1
-                    result = await attempt(engine, replace(image, image_url=None), attempts)
+                    result, _ = await attempt(engine, replace(image, image_url=None), attempts)
         except TimeoutError:
             logger.warning(
                 "搜图 %s engine=%s attempts=%d elapsed_ms=%.0f hits=0 reason=%s detail=TimeoutError: budget_exceeded",

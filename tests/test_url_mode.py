@@ -414,3 +414,29 @@ def test_lens_uses_public_url_without_claiming_verified_source(runtime, monkeypa
     )
     hit, = result.hits
     assert hit.match_basis and hit.match_level == "unverified" and not hit.verified_source
+
+
+@pytest.mark.parametrize("reason", ["RATE_LIMIT", "CREDENTIALS", "CAPTCHA", "IMAGE_URL", "connect"])
+def test_t14_file_fallback_only_for_recoverable_url_failures(runtime, reason):
+    module = importlib.import_module(MODULE)
+    engine = StubEngine("retry", url_capable=True)
+
+    async def search(image, *_args):
+        engine.seen_images.append(image)
+        if image.image_url:
+            if reason == "connect":
+                raise httpx.ConnectError("connection reset")
+            raise module.EngineError(module.EngineFailure[reason])
+        return []
+
+    engine.search = search
+    result, = asyncio.run(module.search_engines(
+        [engine], module.SearchImage(IMAGE, "image/png", "q.png", image_url=SOURCE_URL),
+        proxy=None, timeout=1, credentials={},
+    ))
+    if reason in {"IMAGE_URL", "connect"}:
+        assert engine.seen_urls == [SOURCE_URL, None]
+        assert result.error is None
+    else:
+        assert engine.seen_urls == [SOURCE_URL]
+        assert result.error == module.EngineFailure[reason].value
