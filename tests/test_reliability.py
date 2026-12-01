@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_core import adapters  # noqa: F401
+from test_core import adapters, fake_engines, plain_text, plugin, sample  # noqa: F401
 from test_verify_and_present import ENGINES_MOD, VERIFY_MOD, _make_png, _StubEngine
 
 
@@ -387,3 +387,160 @@ def test_t08_display_keeps_thumbnail_and_distinguishes_absence(runtime, adapters
             assert ("图片获取失败" in note) == (case == "failed_download")
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=2))
+
+
+async def _call_tool(runtime, event):
+    _, tool = runtime
+    return [reply async for reply in tool.handler(event)]
+
+
+def test_t09_llm_reuses_candidate_read_and_keeps_independent_reference(
+    runtime, plugin, adapters, fake_engines, monkeypatch,
+):
+    from astrbot.api.message_components import Image
+    from test_verify_and_present import IMAGES_MOD
+
+    images = import_module(IMAGES_MOD)
+    reference = "https://qq.invalid/reference.png"
+    candidate = "https://qq.invalid/candidate.png"
+    original = sample()
+    reencoded = sample(size=(20, 16), format="JPEG")
+    reads = []
+
+    async def read(url):
+        reads.append(url)
+        return {reference: original, candidate: reencoded}[url]
+
+    monkeypatch.setattr(images, "_read_image", read)
+    event = adapters("搜图 alpha", Image(file=candidate, url=reference))
+    assert asyncio.run(_call_tool(runtime, event)) == [None]
+    assert reads.count(reference) == reads.count(candidate) == 1, reads
+    assert fake_engines[1] == [("alpha", reencoded)]
+
+
+@pytest.mark.parametrize("first", ["direct", "tool"])
+def test_t09_overlapping_entries_and_delivered_state(
+    runtime, plugin, adapters, fake_engines, monkeypatch, first,
+):
+    from astrbot.api.message_components import Image
+    from test_core import MODULE
+
+    main = import_module(MODULE)
+    data = sample()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    deliveries = 0
+
+    async def send(*args, **kwargs):
+        nonlocal deliveries
+        deliveries += 1
+        if deliveries == 1:
+            started.set()
+            await release.wait()
+
+    monkeypatch.setattr(main, "send_results", send)
+
+    def event():
+        return adapters("这张图出自哪里 alpha", Image.fromBytes(data))
+
+    async def scenario():
+        async def direct():
+            duplicate = event()
+            await plugin.on_image_search_message(duplicate)
+            return [plain_text(duplicate.bot.send_group_msg)]
+
+        async def llm():
+            return await _call_tool(runtime, event())
+
+        primary, other = (direct, llm) if first == "direct" else (llm, direct)
+        task = asyncio.create_task(primary())
+        try:
+            await started.wait()
+            assert await other() == ["该图正在搜图，请等待搜索结果。"]
+            assert deliveries == 1
+        finally:
+            release.set()
+            await task
+        assert await llm() == ["该图已由插件直接发送搜索结果，无需重复搜索。"]
+        assert fake_engines[1] == [("alpha", data)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+@pytest.mark.parametrize("failure", ["delivery_failure", "cancelled"])
+def test_t09_failed_or_cancelled_delivery_allows_retry(
+    runtime, plugin, adapters, fake_engines, monkeypatch, failure,
+):
+    from astrbot.api.message_components import Image
+    from test_core import MODULE
+
+    main = import_module(MODULE)
+    data = sample()
+    started = asyncio.Event()
+    deliveries = 0
+
+    async def send(*args, **kwargs):
+        nonlocal deliveries
+        deliveries += 1
+        if deliveries == 1:
+            started.set()
+            if failure == "cancelled":
+                await asyncio.Future()
+            raise RuntimeError("fixture send failed")
+
+    monkeypatch.setattr(main, "send_results", send)
+
+    def event():
+        return adapters("这张图出自哪里 alpha", Image.fromBytes(data))
+
+    async def scenario():
+        task = asyncio.create_task(plugin.on_image_search_message(event()))
+        await started.wait()
+        if failure == "cancelled":
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if failure == "cancelled" else RuntimeError):
+            await task
+        assert await _call_tool(runtime, event()) == [None]
+        assert deliveries == 2
+        assert fake_engines[1] == [("alpha", data)] * 2
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_t09_window_starts_at_delivery_and_isolates_sender_session_and_bytes(
+    runtime, plugin, adapters, fake_engines, monkeypatch,
+):
+    from astrbot.api.message_components import Image
+    from test_core import MODULE
+
+    main = import_module(MODULE)
+    now = 100.0
+    monkeypatch.setattr(main, "monotonic", lambda: now)
+    data = sample()
+    different = sample(size=(12, 12))
+    first_delivery = True
+
+    async def send(*args, **kwargs):
+        nonlocal now, first_delivery
+        if first_delivery:
+            now += 40
+            first_delivery = False
+
+    monkeypatch.setattr(main, "send_results", send)
+
+    def event(*, image=data, **options):
+        return adapters("这张图出自哪里 alpha", Image.fromBytes(image), **options)
+
+    async def scenario():
+        nonlocal now
+        await plugin.on_image_search_message(event())
+        now = 200.0
+        assert await _call_tool(runtime, event()) == ["该图已由插件直接发送搜索结果，无需重复搜索。"]
+        assert await _call_tool(runtime, event(sender="101")) == [None]
+        assert await _call_tool(runtime, event(group="201")) == [None]
+        assert await _call_tool(runtime, event(image=different)) == [None]
+        now += 0.01
+        assert await _call_tool(runtime, event()) == [None]
+        assert fake_engines[1] == [("alpha", data)] * 3 + [("alpha", different), ("alpha", data)]
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))

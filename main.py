@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import math
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
@@ -25,12 +26,13 @@ from .imgsearch.clients.yandex import YandexImages
 from .imgsearch.context import ImageContext
 from .imgsearch.delivery import send_results
 from .imgsearch.diagnostics import log_stage
-from .imgsearch.engines import Engine, EngineRegistry, EngineResult, normalize, search_engines
+from .imgsearch.engines import Engine, EngineRegistry, EngineResult, SearchImage, normalize, search_engines
 from .imgsearch.images import (
     Attachment,
     ImageError,
     cache_file_attachment,
     find_attachment,
+    read_search_image,
     reference_embedding,
     verified_image,
 )
@@ -45,6 +47,11 @@ SOURCE_INTENT_KEYWORDS = (
     "出自哪里", "出自哪儿", "出自哪", "出处", "来源", "原图",
     "画师", "谁画的", "作者是谁", "哪个作品", "哪部作品", "哪部番", "什么番",
 )
+
+
+@dataclass
+class _SearchDelivery:
+    delivered_at: float | None = None
 
 
 class ImageSearchFilter(filter.CustomFilter):
@@ -71,7 +78,7 @@ class ImgSearchPlugin(Star):
         self.engines.register(SerpApi)
         self.sessions = PendingSessions()
         self.image_context = ImageContext()
-        self._direct_searched: dict[tuple[str, str, str], float] = {}
+        self._search_deliveries: dict[tuple[str, str, str], _SearchDelivery] = {}
         self.webui = WebUI(self.config, self.engines)
 
     async def initialize(self):
@@ -80,7 +87,7 @@ class ImgSearchPlugin(Star):
     async def terminate(self):
         self.sessions.clear()
         self.image_context.clear()
-        self._direct_searched.clear()
+        self._search_deliveries.clear()
         await self.webui.stop()
 
     def _number(self, key: str, default: float, minimum: float, maximum: float = math.inf) -> float:
@@ -166,14 +173,6 @@ class ImgSearchPlugin(Star):
     def _matches_source_intent(text: str) -> bool:
         return bool(text) and any(keyword in text for keyword in SOURCE_INTENT_KEYWORDS)
 
-    def _prune_direct_searched(self, now: float, window: float) -> None:
-        if window <= 0:
-            self._direct_searched.clear()
-            return
-        expired = [key for key, ts in self._direct_searched.items() if now - ts > window]
-        for key in expired:
-            del self._direct_searched[key]
-
     def _plugin_data_dir(self) -> Path | None:
         try:
             return StarTools.get_data_dir("astrbot_plugin_imgsearch")
@@ -209,22 +208,6 @@ class ImgSearchPlugin(Star):
     def _image_digest(content: bytes) -> str:
         return hashlib.sha256(content).hexdigest()
 
-    def _mark_direct_searched(self, session_key: SessionKey, digest: str) -> None:
-        window = self._number("direct_trigger_dedup_seconds", 60, 0)
-        if window <= 0:
-            return
-        now = monotonic()
-        self._prune_direct_searched(now, window)
-        self._direct_searched[(session_key[0], session_key[1], digest)] = now
-
-    def _was_direct_searched(self, session_key: SessionKey, digest: str) -> bool:
-        window = self._number("direct_trigger_dedup_seconds", 60, 0)
-        if window <= 0:
-            return False
-        now = monotonic()
-        self._prune_direct_searched(now, window)
-        return (session_key[0], session_key[1], digest) in self._direct_searched
-
     def _select_search_engines(self, message_str: str) -> tuple[list[Engine], bool]:
         enabled = {engine.id: engine for engine in self._enabled()}
         named = self.engines.mentioned(message_str, self._aliases())
@@ -252,6 +235,54 @@ class ImgSearchPlugin(Star):
     async def _say(event: AstrMessageEvent, text: str) -> None:
         await event.send(MessageChain().message(text))
 
+    async def _search_once(
+        self,
+        event: AstrMessageEvent,
+        attachment: Attachment,
+        engines: list[Engine],
+        search_id: str = "",
+    ) -> str | None:
+        window = self._number("direct_trigger_dedup_seconds", 60, 0)
+        if window <= 0:
+            await self._search(event, attachment, engines, search_id=search_id)
+            return None
+
+        search_id = search_id or uuid4().hex[:12]
+        started = monotonic()
+        soft_seconds = self._number("search_soft_deadline_seconds", 20, 0)
+        try:
+            async with asyncio.timeout(soft_seconds + 5 if soft_seconds else None):
+                candidate = await read_search_image(attachment, search_id)
+        except ImageError as exc:
+            return str(exc)
+        except TimeoutError:
+            log_stage(search_id, "deadline", started, "image_preparation_timeout")
+            return "待搜索图片准备超时，请重新发送图片。"
+
+        key = (*self._key(event), self._image_digest(candidate.content))
+        now = monotonic()
+        expired = [
+            item for item, delivery in self._search_deliveries.items()
+            if delivery.delivered_at is not None and now - delivery.delivered_at > window
+        ]
+        for item in expired:
+            del self._search_deliveries[item]
+        if previous := self._search_deliveries.get(key):
+            if previous.delivered_at is None:
+                return "该图正在搜图，请等待搜索结果。"
+            return "该图已由插件直接发送搜索结果，无需重复搜索。"
+
+        delivery = self._search_deliveries[key] = _SearchDelivery()
+        try:
+            if await self._search(
+                event, attachment, engines, search_id=search_id, candidate_image=candidate, started=started,
+            ):
+                delivery.delivered_at = monotonic()
+        finally:
+            if delivery.delivered_at is None and self._search_deliveries.get(key) is delivery:
+                del self._search_deliveries[key]
+        return None
+
     async def _search(
         self,
         event: AstrMessageEvent,
@@ -259,10 +290,12 @@ class ImgSearchPlugin(Star):
         engines: list[Engine],
         reference: asyncio.Task[int] | None = None,
         search_id: str = "",
-        record_direct_dedup: bool = False,
-    ) -> None:
+        *,
+        candidate_image: SearchImage | None = None,
+        started: float | None = None,
+    ) -> bool:
         search_id = search_id or uuid4().hex[:12]
-        started = monotonic()
+        started = monotonic() if started is None else started
         seconds = self._number("search_soft_deadline_seconds", 20, 0)
         soft_deadline = seconds or None
         prep_deadline = started + seconds + 5 if soft_deadline is not None else None
@@ -280,6 +313,7 @@ class ImgSearchPlugin(Star):
         proxy = self.config.get("proxy", "").strip() or None
         fetcher = ImageFetcher(proxy=proxy)
         verifier = CandidateVerifier(self._verify_config(), fetcher)
+        image_ready = False
         try:
             async with asyncio.timeout(None if prep_deadline is None else max(0, prep_deadline - monotonic())):
                 waiting = monotonic()
@@ -291,18 +325,18 @@ class ImgSearchPlugin(Star):
                 else:
                     ref_vec = await reference_embedding(attachment, verifier, search_id)
                 image = await verified_image(
-                    attachment, ref_vec, self._identity_threshold(), verifier, search_id
+                    attachment, ref_vec, self._identity_threshold(), verifier, search_id,
+                    candidate_image=candidate_image,
                 )
-                if record_direct_dedup:
-                    self._mark_direct_searched(self._key(event), self._image_digest(image.content))
         except ImageError as exc:
             await self._say(event, str(exc))
             log_stage(search_id, "total", started, "image_error")
-            return
+            return False
         except TimeoutError:
             log_stage(search_id, "deadline", started, "image_preparation_timeout")
             results = [EngineResult(engine, unfinished=True) for engine in engines]
         else:
+            image_ready = True
             verifier._query_bytes = image.content
             results = await search_engines(
                 engines,
@@ -324,6 +358,7 @@ class ImgSearchPlugin(Star):
             event, results, fetch_image=self._fetch_thumbnail, image_fetcher=fetcher, search_id=search_id,
         )
         log_stage(search_id, "total", started)
+        return image_ready
 
     async def _fetch_thumbnail(self, url: str) -> bytes | None:
         """下载引擎结果的缩略图供转发节点展示；任何失败都返回 None，只影响展示。"""
@@ -374,7 +409,8 @@ class ImgSearchPlugin(Star):
             if not engines:
                 await self._say(event, "指定的搜图引擎均未启用。" if named else "没有可用的默认搜图引擎。")
             else:
-                await self._search(event, attachment, engines, search_id=search_id, record_direct_dedup=True)
+                if note := await self._search_once(event, attachment, engines, search_id):
+                    await self._say(event, note)
             return
 
         event.set_extra(HANDLED, True)
@@ -460,21 +496,12 @@ class ImgSearchPlugin(Star):
             yield "这条消息已由搜图插件处理。"
             return
 
-        if self._number("direct_trigger_dedup_seconds", 60, 0) > 0:
-            try:
-                checked = await verified_image(attachment, None, self._identity_threshold())
-                digest = self._image_digest(checked.content)
-            except ImageError:
-                digest = ""
-            if digest and self._was_direct_searched(self._key(event), digest):
-                yield "该图已由插件直接发送搜索结果，无需重复搜索。"
-                return
-
         event.set_extra(HANDLED, True)
         engines, named = self._select_search_engines(event.get_message_str())
         if not engines:
             await self._say(event, "指定的搜图引擎均未启用。" if named else "没有可用的默认搜图引擎。")
-        else:
-            await self._search(event, attachment, engines)
+        elif note := await self._search_once(event, attachment, engines):
+            yield note
+            return
         event.stop_event()
         yield
