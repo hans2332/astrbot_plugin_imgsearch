@@ -37,6 +37,7 @@ class Attachment:
     candidate: str
     content: bytes | None = None
     from_file: bool = False
+    reference_content: bytes | None = None
 
 
 def _is_image_file(part: File) -> bool:
@@ -76,8 +77,6 @@ def _file_attachment(part: File) -> Attachment | None:
     readable_file = raw_file if _is_readable_ref(raw_file) else ""
     reference = url or readable_file
     candidate = readable_file or reference
-    if not reference and not candidate:
-        return None
     return Attachment(reference, candidate, from_file=True)
 
 
@@ -199,21 +198,15 @@ async def _load(
         log_stage(search_id, f"{stage}_decode", started, outcome)
 
 
-async def cache_file_attachment(attachment: Attachment) -> Attachment | None:
-    """下载并校验 File 组件中的图片字节，供会话上下文缓存；失败时返回 None。"""
-    sources = list(dict.fromkeys(source for source in (attachment.candidate, attachment.reference) if source))
-    if not sources:
-        return None
-    last_exc: Exception | None = None
-    for source in sources:
-        try:
-            content = await _read_image(source)
-            await inspect_image(content, "文件图片")
-            return replace(attachment, content=content)
-        except (ImageError, OSError, ValueError, TimeoutError, httpx.HTTPError) as exc:
-            last_exc = exc
-    logger.warning("文件图片缓存失败（%s）", type(last_exc).__name__ if last_exc else "Unknown")
-    return None
+async def cache_file_attachment(attachment: Attachment) -> Attachment:
+    """校验并保存实际待搜图和对应的参考图快照。"""
+    candidate = await _load(attachment.candidate, "待搜索图片", "", "candidate")
+    if attachment.reference == attachment.candidate:
+        reference_content = candidate.content
+    else:
+        reference = await _load(attachment.reference, "参考图片", "", "reference")
+        reference_content = reference.content
+    return replace(attachment, content=candidate.content, reference_content=reference_content)
 
 
 async def reference_embedding(
@@ -221,7 +214,7 @@ async def reference_embedding(
 ) -> list[float] | None:
     started = monotonic()
     try:
-        ref_image = await _load(attachment.reference, "参考图片", search_id, "reference", attachment.content)
+        ref_image = await _load(attachment.reference, "参考图片", search_id, "reference", attachment.reference_content)
         if verifier is None:
             return None
         embed_fn = getattr(verifier, "embed_local_single", None)

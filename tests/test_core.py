@@ -921,7 +921,7 @@ def test_non_image_file_is_silently_ignored(filename, plugin, adapters, runtime,
 
 
 @pytest.mark.parametrize("mode", ["http_error", "bad_bytes", "too_large"])
-def test_file_image_download_or_decode_failure_degrades_to_no_image(
+def test_file_image_download_or_decode_failure_reports_bad_attachment(
     mode, plugin, adapters, runtime, fake_engines, monkeypatch
 ):
     from astrbot.api.message_components import File
@@ -951,7 +951,7 @@ def test_file_image_download_or_decode_failure_degrades_to_no_image(
         await plugin.observe_image_context(event)
         assert plugin._context_latest(event) is None
         assert [result async for result in tool.handler(event)] == [
-            "请发送图片，或引用一条图片消息。"
+            "无法读取或解码待搜索图片，请重新发送图片。"
         ]
         assert not calls
 
@@ -1077,3 +1077,99 @@ def test_direct_trigger_works_with_file_image_in_context(
         assert calls == [("alpha", data), ("beta", data)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+@pytest.mark.parametrize("entry", ["keyword", "direct", "tool"])
+@pytest.mark.parametrize("case", ["mismatch", "reencoded", "broken", "expired", "model_unavailable"])
+def test_t02_file_attachment_identity_and_fallback(
+    case, entry, plugin, adapters, runtime, fake_engines, monkeypatch, tmp_path, caplog,
+):
+    from astrbot.api.message_components import File, Image
+
+    _, tool = runtime
+    _, calls = fake_engines
+    verify = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.verify")
+    url = "https://qq-file.invalid/temp/photo"
+    reference = sample()
+    other = sample([[x * 20 for x in range(9)]] * 8)
+    candidate = {
+        "mismatch": other, "model_unavailable": other, "broken": b"broken",
+        "reencoded": sample(size=(20, 16), format="JPEG"), "expired": reference,
+    }[case]
+    local = tmp_path / "candidate.jpg"
+    local.write_bytes(candidate)
+    downloads = []
+    expired = False
+    original_client = httpx.AsyncClient
+
+    def response(request):
+        assert str(request.url) == url
+        downloads.append(url)
+        return httpx.Response(404) if expired else httpx.Response(200, content=reference)
+
+    transport = httpx.MockTransport(response)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: original_client(transport=transport, **opts))
+    if case == "model_unavailable":
+        monkeypatch.setattr(verify.LocalDINOv2Backend, "embed_batch", AsyncMock(side_effect=RuntimeError))
+
+    async def scenario():
+        nonlocal expired
+        attachment = File(name="candidate.jpg", url=url, file=str(local))
+        if case == "broken":
+            await plugin.on_image_search_message(adapters("搜图", Image.fromBytes(reference)))
+        if case == "expired":
+            await plugin.observe_image_context(adapters("", File(name="candidate.jpg", url=url)))
+            expired = True
+            parts = []
+        else:
+            parts = [attachment]
+
+        message = {"keyword": "搜图 alpha", "direct": "用 alpha 查这张图的出处", "tool": "查图 alpha"}[entry]
+        event = adapters(message, *parts)
+        if entry == "tool":
+            replies = [reply async for reply in tool.handler(event)]
+            failure = replies[0] or plain_text(event.bot.send_group_msg)
+        else:
+            await plugin.on_image_search_message(event)
+            failure = plain_text(event.bot.send_group_msg)
+
+        if case == "mismatch":
+            assert calls == []
+            assert "图片不一致" in failure
+        elif case == "broken":
+            assert calls == []
+            assert "无法读取或解码待搜索图片" in failure
+            assert plugin.sessions.get(plugin._key(event)) is not None
+        else:
+            assert calls == [("alpha", candidate)]
+        if case != "broken":
+            assert downloads == [url]
+        if case == "model_unavailable":
+            assert "outcome=skipped_unavailable" in caplog.text
+
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_t02_new_file_with_reused_reference_does_not_inherit_previous_snapshot(
+    plugin, adapters, fake_engines, tmp_path,
+):
+    from astrbot.api.message_components import File
+
+    _, calls = fake_engines
+    path = tmp_path / "reused.png"
+    original = sample()
+    path.write_bytes(original)
+
+    async def scenario():
+        previous = adapters("", File(name=path.name, file=str(path)))
+        await plugin.observe_image_context(previous)
+        assert plugin._context_latest(previous).content == original
+
+        path.write_bytes(b"broken")
+        current = adapters("搜图 alpha", File(name=path.name, file=str(path)))
+        await plugin.on_image_search_message(current)
+        assert calls == []
+        assert "无法读取或解码待搜索图片" in plain_text(current.bot.send_group_msg)
+
+    asyncio.run(scenario())
