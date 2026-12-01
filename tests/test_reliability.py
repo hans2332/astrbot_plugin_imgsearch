@@ -236,3 +236,93 @@ def test_t06_dimension_mismatch_uses_fallback_instead_of_zero_score(runtime, mon
         assert (hit.verify_status, hit.verify_score, hit.verify_backend) == ("confirmed", 1.0, "local-fixture")
 
     asyncio.run(scenario())
+
+
+def test_t07_query_outage_is_shared_only_within_round(runtime):
+    engines = import_module(ENGINES_MOD)
+    verify = import_module(VERIFY_MOD)
+    image = _make_png("query")
+
+    async def fetch(url):
+        return image
+
+    class Api:
+        name = "fixture-api"
+        calls = 0
+        unavailable = True
+
+        async def embed_batch(self, images):
+            self.calls += 1
+            if self.unavailable:
+                await asyncio.sleep(0.02)
+                raise TimeoutError("API is down")
+            return [[1.0, 0.0] for _ in images]
+
+    class Local:
+        name = "fixture-local"
+
+        async def embed_batch(self, images):
+            return [[1.0, 0.0] for _ in images]
+
+    async def scenario():
+        api = Api()
+
+        def new_round():
+            return verify.CandidateVerifier(
+                verify.VerifyConfig(), verify.ImageFetcher(fetch_fn=fetch), image,
+                api_backend=api, local_backend=Local(),
+            )
+
+        hits = [engines.SearchHit("候选", "", thumbnail="https://thumb.invalid/shared")]
+        down = new_round()
+        results = await asyncio.gather(*(down.verify_hits(name, hits) for name in ("one", "two", "three")))
+        assert api.calls == 1
+        assert [rows[0].verify_backend for rows in results] == ["fixture-local"] * 3
+
+        api.unavailable = False
+        up = new_round()
+        hit, = await up.verify_hits("one", hits)
+        assert (api.calls, hit.verify_backend, hit.verify_status) == (3, "fixture-api", "confirmed")
+
+    asyncio.run(scenario())
+
+
+def test_t07_bad_candidate_does_not_disable_api_for_other_engines(runtime):
+    import httpx
+
+    engines = import_module(ENGINES_MOD)
+    verify = import_module(VERIFY_MOD)
+    query = _make_png("query")
+    bad = _make_png("other")
+
+    async def fetch(url):
+        return bad if url.endswith("bad") else query
+
+    class Api:
+        name = "fixture-api"
+
+        async def embed_batch(self, images):
+            if bad in images:
+                request = httpx.Request("POST", "https://embedding.invalid/api")
+                response = httpx.Response(400, request=request)
+                response.raise_for_status()
+            return [[1.0, 0.0] for _ in images]
+
+    class Local:
+        name = "fixture-local"
+
+        async def embed_batch(self, images):
+            return [[0.0, 1.0] for _ in images]
+
+    async def scenario():
+        verifier = verify.CandidateVerifier(
+            verify.VerifyConfig(), verify.ImageFetcher(fetch_fn=fetch), query,
+            api_backend=Api(), local_backend=Local(),
+        )
+        for label, backend in (("bad", "fixture-local"), ("good", "fixture-api")):
+            hit, = await verifier.verify_hits(label, [
+                engines.SearchHit(label, "", thumbnail=f"https://thumb.invalid/{label}"),
+            ])
+            assert hit.verify_backend == backend
+
+    asyncio.run(scenario())

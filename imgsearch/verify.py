@@ -469,11 +469,12 @@ class CandidateVerifier:
         self._local = local_backend if local_backend is not None else LocalDINOv2Backend(
             config.local_model_path, config.plugin_data_dir,
         )
-        self._query_full: dict[str, list[float]] = {}
-        self._query_multi: dict[str, list[list[float]]] = {}
-        self._query_locks: dict[str, asyncio.Lock] = {}
+        self._query_full: dict[int, list[float]] = {}
+        self._query_multi: dict[int, list[list[float]]] = {}
+        self._query_locks: dict[tuple[str, int], asyncio.Lock] = {}
+        self._api_unavailable = False
 
-    def _lock_for(self, key: str) -> asyncio.Lock:
+    def _lock_for(self, key: tuple[str, int]) -> asyncio.Lock:
         lock = self._query_locks.get(key)
         if lock is None:
             lock = self._query_locks[key] = asyncio.Lock()
@@ -486,29 +487,43 @@ class CandidateVerifier:
         except Exception:
             return None
 
-    async def _get_query_full(self, backend: object, name: str) -> list[float]:
-        if name in self._query_full:
-            return self._query_full[name]
-        async with self._lock_for(f"full:{name}"):
-            if name not in self._query_full:
+    async def _embed(self, backend: object, images: list[bytes]) -> list[list[float]]:
+        if backend is not self._api:
+            return await backend.embed_batch(images)
+        if self._api_unavailable:
+            raise RuntimeError("api_unavailable_this_round")
+        try:
+            return await backend.embed_batch(images)
+        except (TimeoutError, httpx.TransportError):
+            self._api_unavailable = True
+            raise
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if status in {401, 403, 429} or status >= 500:
+                self._api_unavailable = True
+            raise
+
+    async def _get_query_full(self, backend: object) -> list[float]:
+        key = id(backend)
+        async with self._lock_for(("full", key)):
+            if key not in self._query_full:
                 if not self._query_bytes:
                     raise RuntimeError("missing_query_bytes")
                 scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
-                vecs = await backend.embed_batch([scaled])
-                self._query_full[name] = vecs[0]
-            return self._query_full[name]
+                vecs = await self._embed(backend, [scaled])
+                self._query_full[key] = vecs[0]
+            return self._query_full[key]
 
-    async def _get_query_multi(self, backend: object, name: str) -> list[list[float]]:
-        if name in self._query_multi:
-            return self._query_multi[name]
-        async with self._lock_for(f"multi:{name}"):
-            if name not in self._query_multi:
+    async def _get_query_multi(self, backend: object) -> list[list[float]]:
+        key = id(backend)
+        async with self._lock_for(("multi", key)):
+            if key not in self._query_multi:
                 if not self._query_bytes:
                     raise RuntimeError("missing_query_bytes")
                 scaled = await asyncio.to_thread(_downscale_for_verify, self._query_bytes, 512)
                 views = await asyncio.to_thread(_three_views, scaled)
-                self._query_multi[name] = await backend.embed_batch(views)
-            return self._query_multi[name]
+                self._query_multi[key] = await self._embed(backend, views)
+            return self._query_multi[key]
 
     def _thresholds(self, is_api: bool) -> tuple[float, float]:
         if is_api:
@@ -523,10 +538,9 @@ class CandidateVerifier:
         save_full: Callable[[list[CandidateScore]], None],
     ) -> list[CandidateScore]:
         """返回每个候选的 (final_score, tier, verdict)。"""
-        name = getattr(backend, "name", "api" if is_api else "local")
         confirmed_th, gray_th = self._thresholds(is_api)
-        q_full = await self._get_query_full(backend, name)
-        c_fulls = await backend.embed_batch(cand_images)
+        q_full = await self._get_query_full(backend)
+        c_fulls = await self._embed(backend, cand_images)
 
         outcomes: list[CandidateScore] = []
         gray_indices: list[int] = []
@@ -542,11 +556,11 @@ class CandidateVerifier:
 
         save_full(outcomes)
         if gray_indices:
-            q_views = await self._get_query_multi(backend, name)
+            q_views = await self._get_query_multi(backend)
             crop_batches = await asyncio.to_thread(
                 lambda: [view for idx in gray_indices for view in _three_views(cand_images[idx])],
             )
-            c_view_vecs = await backend.embed_batch(crop_batches)
+            c_view_vecs = await self._embed(backend, crop_batches)
             for pos, idx in enumerate(gray_indices):
                 c_views = c_view_vecs[pos * 3 : (pos + 1) * 3]
                 best_multi = max(_cosine(qv, cv) for qv in q_views for cv in c_views)
@@ -673,7 +687,7 @@ class CandidateVerifier:
                     )
 
         if valid_pairs and self._query_bytes:
-            if self._api is not None and getattr(self._api, "enabled", True):
+            if self._api is not None and not self._api_unavailable and getattr(self._api, "enabled", True):
                 await score(self._api, is_api=True)
             if not scored and self._local is not None:
                 await score(self._local, is_api=False)
