@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from pathlib import Path
 
 from .images import Attachment
 
@@ -13,6 +14,7 @@ class PendingImage:
     attachment: Attachment
     reference: asyncio.Task[int]
     search_id: str = ""
+    reference_model_path: Path | None = None
 
 
 class PendingSessions:
