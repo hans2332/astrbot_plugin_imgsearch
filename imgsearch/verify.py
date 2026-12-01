@@ -17,6 +17,7 @@ from bs4 import BeautifulSoup
 from PIL import Image as PillowImage
 from PIL import ImageOps
 
+from .candidate_http import CandidateDestinationError, stream_candidate
 from .clients.common import is_image_file_url, is_media_file_url, web_url
 from .engines import SearchHit
 
@@ -195,20 +196,20 @@ class ImageFetcher:
                 return None
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
-                async with httpx.AsyncClient(
-                    proxy=self.proxy, timeout=None, trust_env=False, follow_redirects=True,
-                ) as client:
-                    async with client.stream("GET", url) as response:
-                        if response.status_code != 200:
+                async with stream_candidate(url, self.proxy) as response:
+                    if response.status_code != 200:
+                        return None
+                    if not self._record_media_response(url, response).startswith("image/"):
+                        return None
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) > MAX_PREVIEW_BYTES:
                             return None
-                        if not self._record_media_response(url, response).startswith("image/"):
-                            return None
-                        buf = bytearray()
-                        async for chunk in response.aiter_bytes():
-                            buf.extend(chunk)
-                            if len(buf) > MAX_PREVIEW_BYTES:
-                                return None
-                        return bytes(buf) if buf else None
+                    return bytes(buf) if buf else None
+        except CandidateDestinationError as exc:
+            logger.info("搜图 stage=candidate_destination outcome=rejected reason=%s", exc)
+            return None
         except Exception:
             return None
 
@@ -228,31 +229,31 @@ class ImageFetcher:
             return None
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
-                async with httpx.AsyncClient(
-                    proxy=self.proxy, timeout=None, trust_env=False, follow_redirects=True,
-                ) as client:
-                    async with client.stream("GET", page_url) as response:
-                        if response.status_code != 200:
-                            return None
-                        ct = self._record_media_response(page_url, response)
-                        if ct.startswith("image/"):
-                            buf = bytearray()
-                            async for chunk in response.aiter_bytes():
-                                buf.extend(chunk)
-                                if len(buf) > MAX_PREVIEW_BYTES:
-                                    return None
-                            return bytes(buf) if buf else None
-                        if "html" not in ct:
-                            return None
+                async with stream_candidate(page_url, self.proxy) as response:
+                    if response.status_code != 200:
+                        return None
+                    ct = self._record_media_response(page_url, response)
+                    if ct.startswith("image/"):
                         buf = bytearray()
                         async for chunk in response.aiter_bytes():
                             buf.extend(chunk)
-                            if len(buf) >= MAX_HTML_BYTES:
-                                break
-                        html_text = bytes(buf[:MAX_HTML_BYTES]).decode(
-                            response.encoding or "utf-8", errors="replace",
-                        )
-                        final_url = str(response.url)
+                            if len(buf) > MAX_PREVIEW_BYTES:
+                                return None
+                        return bytes(buf) if buf else None
+                    if "html" not in ct:
+                        return None
+                    buf = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf) >= MAX_HTML_BYTES:
+                            break
+                    html_text = bytes(buf[:MAX_HTML_BYTES]).decode(
+                        response.encoding or "utf-8", errors="replace",
+                    )
+                    final_url = str(response.url)
+        except CandidateDestinationError as exc:
+            logger.info("搜图 stage=candidate_destination outcome=rejected reason=%s", exc)
+            return None
         except Exception:
             return None
         og_url = extract_og_image(html_text, final_url)

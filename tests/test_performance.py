@@ -185,3 +185,88 @@ def test_t17_global_snapshot_budget_accounts_for_shared_and_independent_bytes(ru
     assert store.cached_bytes == 3
     store.clear()
     assert store.cached_bytes == 0
+
+
+@pytest.mark.parametrize("case", [
+    "public-cdn", "blocked-literal", "blocked-dns", "blocked-redirect",
+    "blocked-og", "proxy", "proxy-blocked-target", "qq-input", "cdn-cookie",
+])
+def test_t18_candidate_network_boundary_isolated_from_qq_input(runtime, monkeypatch, case, caplog):
+    import httpx
+
+    verify = import_module(VERIFY_MOD)
+    images = import_module(MODULE.rsplit(".", 1)[0] + ".imgsearch.images")
+    public_ip = "1.1.1.1"  # 只进入 MockTransport，不建立真实连接。
+    proxy = "http://127.0.0.1:8888" if case.startswith("proxy") else None
+    image = sample()
+    requested = []
+    clients = []
+    dns_calls = []
+
+    async def dns(host, port, **kwargs):
+        dns_calls.append(host)
+        address = "10.0.0.8" if host == "private.invalid" else public_ip
+        return [(2, 1, 6, "", (address, port))]
+
+    def respond(request):
+        host = request.headers["host"]
+        requested.append((host, request.url.host, request.extensions.get("sni_hostname")))
+        if request.url.path == "/redirect":
+            target = "https://cdn.invalid/picture.png" if case == "public-cdn" else "http://127.0.0.1/local.png"
+            return httpx.Response(302, headers={"Location": target})
+        if request.url.path == "/cookie-redirect":
+            return httpx.Response(302, headers={"Location": "/cookie.png", "Set-Cookie": "fixture=1; Path=/"})
+        if request.url.path == "/cookie.png":
+            assert request.headers.get("cookie") == "fixture=1"
+        if request.url.path == "/page":
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, text=(
+                '<meta property="og:image" content="https://private.invalid/inside.png">'
+            ))
+        return httpx.Response(200, headers={"Content-Type": "image/png"}, content=image)
+
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+
+    def client(**kwargs):
+        clients.append(kwargs.pop("proxy", None))
+        return original(transport=transport, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+
+    async def scenario():
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", dns)
+        fetcher = verify.ImageFetcher(proxy=proxy)
+        if case in {"public-cdn", "blocked-redirect"}:
+            data = await fetcher.fetch_image("https://source.invalid/redirect")
+        elif case == "blocked-og":
+            data = await fetcher.fetch_og_image("https://source.invalid/page")
+        elif case == "blocked-dns":
+            data = await fetcher.fetch_image("https://private.invalid/inside.png")
+        elif case == "cdn-cookie":
+            data = await fetcher.fetch_image("https://source.invalid/cookie-redirect")
+        elif case == "proxy":
+            data = await fetcher.fetch_image("https://source.invalid/image.png")
+        elif case == "qq-input":
+            data = await images._read_image("http://127.0.0.1/qq-image.png")
+        else:
+            data = await fetcher.fetch_image("http://127.0.0.1/local.png")
+
+        if case == "public-cdn":
+            assert data == image
+            assert requested == [("source.invalid", public_ip, "source.invalid"), ("cdn.invalid", public_ip, "cdn.invalid")]
+            assert dns_calls == ["source.invalid", "cdn.invalid"]
+        elif case == "cdn-cookie":
+            assert data == image and len(requested) == 2
+        elif case in {"proxy", "qq-input"}:
+            assert data == image and len(requested) == 1
+            assert clients == [proxy] and dns_calls == []
+        else:
+            assert data is None
+            assert [host for host, *_ in requested] == (
+                ["source.invalid"] if case in {"blocked-redirect", "blocked-og"} else []
+            )
+            assert "stage=candidate_destination" in caplog.text
+            assert "127.0.0.1" not in caplog.text and "private.invalid" not in caplog.text
+
+    with caplog.at_level("INFO"):
+        asyncio.run(scenario())

@@ -63,8 +63,9 @@ def test_t03_sources_across_qq_and_text_fallback(
             "saucenao.com", "serpapi.com", "api.trace.moe", "api.animetrace.com",
         }:
             return httpx.Response(200, json=payload)
-        get_image.append(str(request.url))
-        if case == "opaque" and str(request.url) == hidden:
+        logical = str(request.url.copy_with(host=request.headers["host"]))
+        get_image.append(logical)
+        if case == "opaque" and logical == hidden:
             return httpx.Response(200, content=query_bytes, headers={"Content-Type": "image/png"})
         return httpx.Response(404)
 
@@ -73,6 +74,10 @@ def test_t03_sources_across_qq_and_text_fallback(
     monkeypatch.setattr(httpx, "AsyncClient", lambda **opts: original_client(transport=transport, **opts))
 
     async def scenario():
+        async def public_dns(_host, port, **_options):
+            return [(2, 1, 6, "", ("1.1.1.1", port))]
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", public_dns)
         engine = plugin.engines.get(engine_id)
         fetcher = verify.ImageFetcher()
         result, = await engines.search_engines(
