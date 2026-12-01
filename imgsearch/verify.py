@@ -29,6 +29,7 @@ _IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 
 _DEFAULT_API_URL = "https://dashscope.aliyuncs.com/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"
 
 FetchImageFn = Callable[[str], Awaitable[bytes | None]]
+CandidateScore = tuple[float, str, str]
 
 
 def extract_og_image(html_text: str, base_url: str) -> str:
@@ -503,14 +504,15 @@ class CandidateVerifier:
         backend: object,
         is_api: bool,
         cand_images: list[bytes],
-    ) -> list[tuple[float, str, str]]:
+        save_full: Callable[[list[CandidateScore]], None],
+    ) -> list[CandidateScore]:
         """返回每个候选的 (final_score, tier, verdict)。"""
         name = getattr(backend, "name", "api" if is_api else "local")
         confirmed_th, gray_th = self._thresholds(is_api)
         q_full = await self._get_query_full(backend, name)
         c_fulls = await backend.embed_batch(cand_images)
 
-        outcomes: list[tuple[float, str, str]] = []
+        outcomes: list[CandidateScore] = []
         gray_indices: list[int] = []
         for idx, c_full in enumerate(c_fulls):
             score = _cosine(q_full, c_full)
@@ -522,6 +524,7 @@ class CandidateVerifier:
             else:
                 outcomes.append((score, "full", "no"))
 
+        save_full(outcomes)
         if gray_indices:
             q_views = await self._get_query_multi(backend, name)
             crop_batches = await asyncio.to_thread(
@@ -532,12 +535,8 @@ class CandidateVerifier:
                 c_views = c_view_vecs[pos * 3 : (pos + 1) * 3]
                 best_multi = max(_cosine(qv, cv) for qv in q_views for cv in c_views)
                 final_score = max(outcomes[idx][0], best_multi)
-                if final_score >= confirmed_th:
-                    outcomes[idx] = (final_score, "multi", "confirmed")
-                elif final_score >= gray_th:
-                    outcomes[idx] = (final_score, "multi", "gray")
-                else:
-                    outcomes[idx] = (final_score, "multi", "no")
+                verdict = "confirmed" if final_score >= confirmed_th else "gray"
+                outcomes[idx] = (final_score, "multi", verdict)
         return outcomes
 
     async def verify_hits(
@@ -565,84 +564,101 @@ class CandidateVerifier:
                 valid_pairs.append((idx, await asyncio.to_thread(_downscale_for_verify, data, 512)))
 
         backend_name = "none"
-        scored: dict[int, tuple[float, str, str]] = {}
-        if valid_pairs and self._query_bytes:
-            cand_images = [data for _, data in valid_pairs]
-            api_enabled = getattr(self._api, "enabled", True) if self._api is not None else False
-            if api_enabled:
-                try:
-                    results = await self._score_with_backend(self._api, True, cand_images)
-                    backend_name = getattr(self._api, "name", "api")
-                    for (idx, _), outcome in zip(valid_pairs, results):
-                        scored[idx] = outcome
-                except Exception as exc:
+        scored: dict[int, CandidateScore] = {}
+
+        def render(*, log: bool = False) -> list[SearchHit]:
+            elapsed_ms = (monotonic() - started) * 1000
+            updated = []
+            for idx, hit in enumerate(head):
+                meta_ok = bool(hit.verified_source)
+                if idx in scored:
+                    score, tier, verdict = scored[idx]
+                    used_backend = backend_name
+                else:
+                    score, tier, verdict = None, "none", "unverifiable"
+                    used_backend = "none"
+
+                confirmed = verdict == "confirmed"
+                if confirmed:
+                    match_level = "exact"
+                    match_basis = f"核验 {score:.1%}"
+                    if meta_ok and hit.match_basis:
+                        match_basis = f"{hit.match_basis} / {match_basis}"
+                elif verdict == "gray" and score is not None:
+                    match_level = "suspected"
+                    match_basis = f"高度疑似 {score:.1%}"
+                    if tier == "full":
+                        match_basis += " / 多视角复核未完成"
+                elif verdict == "no" and score is not None:
+                    match_level = "suspected"
+                    match_basis = f"核验 {score:.1%}"
+                else:
+                    match_level = "unverifiable"
+                    match_basis = hit.match_basis or "未能核验"
+
+                if log:
+                    logger.info(
+                        "搜图 %s stage=verify engine=%s rank=%d backend=%s score=%s tier=%s verdict=%s meta=%s elapsed_ms=%.0f",
+                        search_id,
+                        engine_id,
+                        idx + 1,
+                        used_backend,
+                        f"{score:.4f}" if score is not None else "none",
+                        tier,
+                        verdict,
+                        "true" if meta_ok else "false",
+                        elapsed_ms,
+                    )
+                updated.append(
+                    replace(
+                        hit,
+                        verify_score=score,
+                        verify_status=verdict,
+                        verify_backend=used_backend,
+                        verify_tier=tier,
+                        confirmed=confirmed,
+                        match_level=match_level,
+                        match_basis=match_basis,
+                    )
+                )
+            return updated + tail
+
+        async def score(backend: object, *, is_api: bool) -> None:
+            nonlocal backend_name
+            backend_name = getattr(backend, "name", "api" if is_api else "local")
+
+            def save(outcomes: list[CandidateScore]) -> None:
+                scored.update((idx, outcome) for (idx, _), outcome in zip(valid_pairs, outcomes))
+
+            def save_full(outcomes: list[CandidateScore]) -> None:
+                save(outcomes)
+                if on_progress is not None:
+                    on_progress(render())
+
+            try:
+                save(await self._score_with_backend(
+                    backend, is_api, [data for _, data in valid_pairs], save_full,
+                ))
+            except Exception as exc:
+                if scored:
+                    logger.warning(
+                        "搜图 %s stage=verify_partial engine=%s backend=%s reason=%s",
+                        search_id, engine_id, backend_name, type(exc).__name__,
+                    )
+                elif is_api:
                     logger.warning(
                         "搜图 %s stage=verify_fallback engine=%s from=%s to=local reason=%s",
-                        search_id, engine_id, getattr(self._api, "name", "api"), type(exc).__name__,
+                        search_id, engine_id, backend_name, type(exc).__name__,
                     )
-            if not scored and self._local is not None:
-                try:
-                    results = await self._score_with_backend(self._local, False, cand_images)
-                    backend_name = getattr(self._local, "name", "local")
-                    for (idx, _), outcome in zip(valid_pairs, results):
-                        scored[idx] = outcome
-                except Exception as exc:
+                else:
                     logger.warning(
                         "搜图 %s stage=verify_unavailable engine=%s reason=%s",
                         search_id, engine_id, type(exc).__name__,
                     )
 
-        elapsed_ms = (monotonic() - started) * 1000
-        updated = []
-        for idx, hit in enumerate(head):
-            meta_ok = bool(hit.verified_source)
-            if idx in scored:
-                score, tier, verdict = scored[idx]
-                used_backend = backend_name
-            else:
-                score, tier, verdict = None, "none", "unverifiable"
-                used_backend = "none"
-
-            confirmed = verdict == "confirmed"
-            if confirmed:
-                match_level = "exact"
-                match_basis = f"核验 {score:.1%}"
-                if meta_ok and hit.match_basis:
-                    match_basis = f"{hit.match_basis} / {match_basis}"
-            elif verdict == "gray" and score is not None:
-                match_level = "suspected"
-                match_basis = f"高度疑似 {score:.1%}"
-            elif verdict == "no" and score is not None:
-                match_level = "suspected"
-                match_basis = f"核验 {score:.1%}"
-            else:
-                match_level = "unverifiable"
-                match_basis = hit.match_basis or "未能核验"
-
-            logger.info(
-                "搜图 %s stage=verify engine=%s rank=%d backend=%s score=%s tier=%s verdict=%s meta=%s elapsed_ms=%.0f",
-                search_id,
-                engine_id,
-                idx + 1,
-                used_backend,
-                f"{score:.4f}" if score is not None else "none",
-                tier,
-                verdict,
-                "true" if meta_ok else "false",
-                elapsed_ms,
-            )
-            updated.append(
-                replace(
-                    hit,
-                    verify_score=score,
-                    verify_status=verdict,
-                    verify_backend=used_backend,
-                    verify_tier=tier,
-                    confirmed=confirmed,
-                    match_level=match_level,
-                    match_basis=match_basis,
-                )
-            )
-        if on_progress is not None:
-            on_progress(updated + tail)
-        return updated + tail
+        if valid_pairs and self._query_bytes:
+            if self._api is not None and getattr(self._api, "enabled", True):
+                await score(self._api, is_api=True)
+            if not scored and self._local is not None:
+                await score(self._local, is_api=False)
+        return render(log=True)
