@@ -53,7 +53,7 @@ def _best_gray(results: list[EngineResult]) -> tuple[EngineResult, SearchHit] | 
 
 
 def _has_unverifiable(results: list[EngineResult]) -> bool:
-    return any(hit.verify_status == "unverifiable" for result in results for hit in result.hits)
+    return any(hit.verify_status in {"", "unverifiable"} for result in results for hit in result.hits)
 
 
 def _safe_text(text: str, fallback: str = "") -> str:
@@ -159,10 +159,10 @@ def _match_label(hit: SearchHit) -> str:
         level = "画面匹配"
     elif hit.verify_status == "no":
         level = "核验未通过"
-    elif hit.verify_status == "unverifiable":
-        level = "未能核验"
-    else:
+    elif hit.verify_status == "gray":
         level = "疑似"
+    else:
+        level = "未能核验"
     basis = f"（{hit.match_basis}）" if hit.match_basis and hit.match_basis != "未能核验" else ""
     return f"匹配：{level}{basis}"
 

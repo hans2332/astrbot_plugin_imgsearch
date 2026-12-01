@@ -588,7 +588,6 @@ class CandidateVerifier:
         elapsed_ms = (monotonic() - started) * 1000
         updated = []
         for idx, hit in enumerate(head):
-            data = downloaded[idx]
             meta_ok = bool(hit.verified_source)
             if idx in scored:
                 score, tier, verdict = scored[idx]
@@ -597,18 +596,12 @@ class CandidateVerifier:
                 score, tier, verdict = None, "none", "unverifiable"
                 used_backend = "none"
 
-            confirmed = meta_ok or verdict == "confirmed"
-            effective_verdict = "confirmed" if confirmed else verdict
+            confirmed = verdict == "confirmed"
             if confirmed:
-                if verdict == "confirmed" and meta_ok and score is not None:
-                    match_level = "exact"
-                    match_basis = f"{hit.match_basis} / 核验 {score:.1%}" if hit.match_basis else f"核验 {score:.1%}"
-                elif verdict == "confirmed" and score is not None:
-                    match_level = "exact"
-                    match_basis = f"核验 {score:.1%}"
-                else:
-                    match_level = hit.match_level if hit.match_level != "unverified" else "exact"
-                    match_basis = hit.match_basis
+                match_level = "exact"
+                match_basis = f"核验 {score:.1%}"
+                if meta_ok and hit.match_basis:
+                    match_basis = f"{hit.match_basis} / {match_basis}"
             elif verdict == "gray" and score is not None:
                 match_level = "suspected"
                 match_basis = f"高度疑似 {score:.1%}"
@@ -627,7 +620,7 @@ class CandidateVerifier:
                 used_backend,
                 f"{score:.4f}" if score is not None else "none",
                 tier,
-                effective_verdict,
+                verdict,
                 "true" if meta_ok else "false",
                 elapsed_ms,
             )
@@ -635,7 +628,7 @@ class CandidateVerifier:
                 replace(
                     hit,
                     verify_score=score,
-                    verify_status=effective_verdict,
+                    verify_status=verdict,
                     verify_backend=used_backend,
                     verify_tier=tier,
                     confirmed=confirmed,

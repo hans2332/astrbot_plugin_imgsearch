@@ -47,7 +47,7 @@ class SearchHit:
 
 
 def is_confirmed(hit: SearchHit) -> bool:
-    return bool(hit.confirmed or hit.verified_source or hit.verify_status == "confirmed")
+    return hit.verify_status == "confirmed"
 
 
 class EngineFailure(Enum):

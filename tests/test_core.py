@@ -95,6 +95,63 @@ def sample(rows=None, *, size=(9, 8), format="PNG"):
     return out.getvalue()
 
 
+def test_t01_visual_rejection_waits_for_real_match(plugin, adapters, monkeypatch, caplog):
+    from astrbot.api.message_components import Image
+
+    engines = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.engines")
+    verify = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.verify")
+    main = importlib.import_module(MODULE)
+    query = sample()
+    wrong = sample([[x * 20 for x in range(9)]] * 8)
+    completion = []
+    first_scored = asyncio.Event()
+    wrong_thumb = "https://thumb.invalid/wrong.jpg"
+    right_thumb = "https://thumb.invalid/right.jpg"
+
+    async def fetch(url):
+        return {wrong_thumb: wrong, right_thumb: query}.get(url)
+
+    async def embed(self, images):
+        vectors = [[1.0, 0.0] if data == query else [0.0, 1.0] for data in images]
+        if wrong in images:
+            first_scored.set()
+        return vectors
+
+    class Alpha:
+        id = name = "alpha"
+
+        async def search(self, image, client, credentials, options=None):
+            completion.append(self.id)
+            return [engines.SearchHit("错误作品", "https://wrong.invalid/post", 0.98,
+                                      thumbnail=wrong_thumb, verified_source=True)]
+
+    class Beta:
+        id = name = "beta"
+
+        async def search(self, image, client, credentials, options=None):
+            await first_scored.wait()
+            await asyncio.sleep(0.15)
+            completion.append(self.id)
+            return [engines.SearchHit("正确作品", "https://right.invalid/post", thumbnail=right_thumb)]
+
+    monkeypatch.setattr(main, "ImageFetcher", lambda proxy=None: verify.ImageFetcher(fetch_fn=fetch))
+    monkeypatch.setattr(verify.LocalDINOv2Backend, "embed_batch", embed)
+    monkeypatch.setitem(plugin.config, "search_soft_deadline_seconds", 0.05)
+    for engine in (Alpha, Beta):
+        plugin.engines.register(engine)
+
+    event = adapters("这张图出自哪里", Image.fromBytes(query))
+    with caplog.at_level("INFO"):
+        asyncio.run(asyncio.wait_for(plugin.on_image_search_message(event), timeout=3))
+
+    summary, *nodes = node_texts(event)
+    assert completion == ["alpha", "beta"], (summary, nodes)
+    assert "来源：https://right.invalid/post" in summary
+    assert "匹配：核验未通过" in next(node for node in nodes if node.startswith("alpha\n"))
+    assert "匹配：画面匹配" in next(node for node in nodes if node.startswith("beta\n"))
+    assert "score=0.0000 tier=full verdict=no meta=true" in caplog.text
+
+
 @pytest.fixture
 def fake_engines(plugin):
     module = importlib.import_module(f"data.plugins.{PLUGIN}.imgsearch.engines")
@@ -261,13 +318,13 @@ def test_group_interleaving_and_private_keyword(plugin, adapters, fake_engines):
         await send(a_choice)
         assert node_texts(b_choice)[1].startswith("Beta 图片\n候选 B")
         assert node_texts(a_choice) == [
-            "已确认来源：Alpha 图片（alpha.invalid）\n作品：来源 A\n来源：https://alpha.invalid/a",
-            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：画面匹配\n图片获取失败\nhttps://alpha.invalid/b（50.0%）\n匹配：未能核验",
+            "已查完全部引擎，没有找到这张图\n部分候选未能完成图像核验。",
+            "Alpha 图片\n来源 A\nhttps://alpha.invalid/a\n相似度：96.0%\n匹配：未能核验\n图片获取失败\nhttps://alpha.invalid/b（50.0%）\n匹配：未能核验",
         ]
 
         private = adapters("搜图 alpha", Image.fromBytes(second), group=None)
         await send(private)
-        assert node_texts(private, group=False)[0].startswith("已确认来源：")
+        assert node_texts(private, group=False)[0].startswith("已查完全部引擎")
         assert calls == [("beta", second), ("alpha", first), ("alpha", second)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
@@ -285,7 +342,7 @@ def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
             (
                 hit("低分", "https://low.invalid", 0.50, "https://thumb.invalid/low.png"),
                 hit("最高", "https://top.invalid", 0.99, "https://thumb.invalid/top.png",
-                    verified_source=True),
+                    verify_status="confirmed"),
                 hit("中分", "https://mid.invalid", 0.70),
                 hit("无分", "https://none.invalid"),
             ),
@@ -316,7 +373,7 @@ def test_delivery_shows_top_hit_image_and_up_to_three_hits(plugin, adapters):
         assert content[1]["type"] == "image"
         assert content[1]["data"]["file"].startswith("base64://")
         assert content[2]["data"]["text"] == (
-            "https://mid.invalid（70.0%）\n匹配：疑似\nhttps://low.invalid（50.0%）\n匹配：疑似"
+            "https://mid.invalid（70.0%）\n匹配：未能核验\nhttps://low.invalid（50.0%）\n匹配：未能核验"
         )
         assert len(nodes[2]["data"]["content"]) == 1
         assert nodes[2]["data"]["content"][0]["data"]["text"].startswith("引擎丙\n图拉不到")
@@ -472,7 +529,7 @@ def test_llm_tool_defaults_named_toggle_and_single_delivery(runtime, plugin, ada
         assert [result async for result in FunctionToolExecutor.execute(tool, run_context)] == [None]
         assert default.is_stopped()
         assert [line.split("\n")[0] for line in node_texts(default)] == [
-            "已确认来源：Alpha 图片（alpha.invalid）", "Alpha 图片", "Beta 图片",
+            "已查完全部引擎，没有找到这张图", "Alpha 图片", "Beta 图片",
         ]
         assert [result async for result in tool.handler(default)] == ["这条消息已由搜图插件处理。"]
         default.bot.call_action.assert_awaited_once()
@@ -575,11 +632,11 @@ def test_concurrency_timeout_and_safe_logging(
         event = adapters("查找出处", Image.fromBytes(sample()))
         assert [result async for result in tool.handler(event)] == [None]
         summary = (
-            "已确认来源：fast（fast.invalid）\n作品：来源\n来源：https://fast.invalid"
+            "已查完全部引擎，没有找到这张图\n部分候选未能完成图像核验。"
             if hit else "已查完全部引擎，没有找到这张图"
         )
         fast_node = (
-            "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：画面匹配\n图片获取失败"
+            "fast\n来源\nhttps://fast.invalid\n相似度：无分数\n匹配：未能核验\n图片获取失败"
             if hit else "fast\n无匹配"
         )
         expected = [summary, fast_node, "slow\n失败：搜索超时", "error\n失败：搜索失败（RuntimeError）"] if hit else [
@@ -621,7 +678,7 @@ def test_non_qq_text_fallback_merges_multiple_engines_into_one_message(adapters,
     results = [
         engines_module.EngineResult(
             SimpleNamespace(id="a", name="引擎甲"),
-            (hit("图甲", "https://a.invalid", 0.95, verified_source=True),),
+            (hit("图甲", "https://a.invalid", 0.95, verify_status="confirmed"),),
         ),
         engines_module.EngineResult(SimpleNamespace(id="b", name="引擎乙"), error="搜索超时"),
         engines_module.EngineResult(SimpleNamespace(id="c", name="引擎丙"), unfinished=True),
@@ -918,7 +975,7 @@ def test_direct_trigger_split_turn_and_dedup_window(
         assert plugin.accepts(ask)
         await plugin.on_image_search_message(ask)
         assert ask.is_stopped()
-        assert node_texts(ask)[0].startswith("已确认来源：Alpha 图片（alpha.invalid）")
+        assert node_texts(ask)[0].startswith("已查完全部引擎，没有找到这张图")
         assert calls == [("alpha", data), ("beta", data)]
 
         # 去重窗口内模型又对同一张图调工具时应直接短路，不重复搜图
@@ -947,7 +1004,7 @@ def test_direct_trigger_same_message_with_image(
         assert plugin.accepts(msg)
         await plugin.on_image_search_message(msg)
         assert msg.is_stopped()
-        assert node_texts(msg)[0].startswith("已确认来源：Alpha 图片（alpha.invalid）")
+        assert node_texts(msg)[0].startswith("已查完全部引擎，没有找到这张图")
         assert calls == [("alpha", data), ("beta", data)]
 
     caplog.clear()
@@ -1016,7 +1073,7 @@ def test_direct_trigger_works_with_file_image_in_context(
         assert plugin.accepts(ask)
         await plugin.on_image_search_message(ask)
         assert ask.is_stopped()
-        assert node_texts(ask)[0].startswith("已确认来源：Alpha 图片（alpha.invalid）")
+        assert node_texts(ask)[0].startswith("已查完全部引擎，没有找到这张图")
         assert calls == [("alpha", data), ("beta", data)]
 
     asyncio.run(asyncio.wait_for(scenario(), timeout=5))
