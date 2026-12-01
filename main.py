@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, time
@@ -44,9 +45,17 @@ from .imgsearch.webui.server import WebUI
 TOOL_NAME = "multi_engine_image_search"
 HANDLED = "astrbot_plugin_imgsearch.handled"
 FILE_ATTACHMENT = "astrbot_plugin_imgsearch.file_attachment"
-SOURCE_INTENT_KEYWORDS = (
-    "出自哪里", "出自哪儿", "出自哪", "出处", "来源", "原图",
-    "画师", "谁画的", "作者是谁", "哪个作品", "哪部作品", "哪部番", "什么番",
+IMAGE_SOURCE_INTENT = ("原图", "画师", "谁画的", "哪部番", "什么番")
+GENERAL_SOURCE_INTENT = ("出自哪里", "出自哪儿", "出自哪", "出处", "来源", "作者是谁", "哪个作品", "哪部作品")
+_IMAGE_SUBJECT = re.compile(
+    r"图片|图像|截图|插画|画面|壁纸|配图|表情包|海报|封面|头像"
+    r"|[这那上](?:一?张)?图|[这那](?:一?幅)?画|图(?:的)?(?:出处|来源)"
+)
+_SHORT_SOURCE_QUESTION = re.compile(
+    r"(?:(?:请问|请|帮我|麻烦|求)\s*)?(?:再\s*)?"
+    r"(?:(?:查找|查|找|问|看)(?:一下|下)?\s*)?"
+    r"(?:(?:刚才|前面)?(?:这张|那张|这个|那个)的?\s*)?"
+    r"(?:" + "|".join(GENERAL_SOURCE_INTENT) + r")(?:呢|吗|是啥|是什么)?"
 )
 
 
@@ -176,9 +185,19 @@ class ImgSearchPlugin(Star):
             max_sessions=int(self._number("image_context_max_sessions", 200, 1, 10000)),
         )
 
-    @staticmethod
-    def _matches_source_intent(text: str) -> bool:
-        return bool(text) and any(keyword in text for keyword in SOURCE_INTENT_KEYWORDS)
+    def _matches_source_intent(self, event: AstrMessageEvent, text: str) -> bool:
+        image_intent = any(keyword in text for keyword in IMAGE_SOURCE_INTENT)
+        if not image_intent and not any(keyword in text for keyword in GENERAL_SOURCE_INTENT):
+            return False
+        if find_attachment(event) is not None:
+            return True
+
+        question = text.strip(" ？?。.!！，,～~「」“”")
+        if image_intent or _IMAGE_SUBJECT.search(question) or _SHORT_SOURCE_QUESTION.fullmatch(question):
+            return self._context_latest(event) is not None
+        if question.startswith(("用", "请用", "帮我用")) and self.engines.mentioned(question, self._aliases()):
+            return self._context_latest(event) is not None
+        return False
 
     def _plugin_data_dir(self) -> Path | None:
         try:
@@ -229,9 +248,7 @@ class ImgSearchPlugin(Star):
             self._key(event) in self.sessions or find_attachment(event) is not None
         ):
             return True
-        return self._matches_source_intent(text) and (
-            find_attachment(event) is not None or self._context_latest(event) is not None
-        )
+        return self._matches_source_intent(event, text)
 
     @staticmethod
     async def _say(event: AstrMessageEvent, text: str) -> None:
@@ -395,7 +412,7 @@ class ImgSearchPlugin(Star):
             event.stop_event()
             await self._say(event, str(exc))
             return
-        if not is_keyword_flow and self._matches_source_intent(text):
+        if not is_keyword_flow:
             if direct is None:
                 attachment = self._context_latest(event)
             if attachment is None:

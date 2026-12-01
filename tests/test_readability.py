@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_core import adapters, node_texts  # noqa: F401
+from test_core import adapters, fake_engines, node_texts, plugin, sample  # noqa: F401
 from test_verify_and_present import DELIVERY_MOD, ENGINES_MOD
 
 
@@ -55,7 +55,6 @@ def test_t11_qq_summary_reports_search_coverage(runtime, adapters, states, expec
 def test_t12_qq_summary_first_node_and_display_image_agree(runtime, adapters):
     from base64 import b64decode
 
-    from test_core import sample
 
     engines = import_module(ENGINES_MOD)
     delivery = import_module(DELIVERY_MOD)
@@ -108,3 +107,37 @@ def test_t12_scores_only_compare_within_the_same_backend_and_verdict(
     ])
     assert "来源：https://source.invalid/api-high" in lines[0]
     assert [line.splitlines()[0] for line in lines[1:]] == ["api-high", "local", "api-tie", "api-low"]
+
+
+@pytest.mark.parametrize(("question", "should_search"), [
+    pytest.param("这条新闻的消息来源可靠吗", False, id="unrelated-news-source"),
+    pytest.param("这句话的出处有人核对吗？", False, id="unrelated-quote-source"),
+    pytest.param("这张图出自哪里", True, id="ask-image-origin"),
+    pytest.param("求原图画师", True, id="ask-artist"),
+    pytest.param("出处？", True, id="short-source"),
+    pytest.param("这图谁画的？", True, id="short-artist"),
+    pytest.param("用 alpha 查出处", True, id="named-image-engine"),
+])
+def test_t13_context_source_questions_dont_capture_unrelated_chat(
+    plugin, adapters, fake_engines, question, should_search,
+):
+    from astrbot.api.message_components import Image
+
+    async def scenario():
+        data = sample()
+        await plugin.observe_image_context(adapters("", Image.fromBytes(data)))
+        event = adapters(question)
+        accepted = plugin.accepts(event)
+        await plugin.on_image_search_message(event)
+        assert event.is_stopped() is should_search
+        assert accepted is should_search
+        calls = fake_engines[1]
+        if should_search:
+            node_texts(event)
+            assert calls == ([("alpha", data)] if "alpha" in question else [("alpha", data), ("beta", data)])
+        else:
+            assert calls == []
+            event.bot.send_group_msg.assert_not_awaited()
+            event.bot.call_action.assert_not_awaited()
+
+    asyncio.run(scenario())
