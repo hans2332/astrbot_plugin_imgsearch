@@ -1,0 +1,448 @@
+{
+  "hard": [
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "105417916_p0_square1200.jpg",
+        "source": "https://www.pixiv.net/artworks/105417916",
+        "artist": "花本"
+      },
+      "right": {
+        "file": "zerochan-2383821.jpg",
+        "source": "https://www.zerochan.net/2383821",
+        "artist": "pesa21"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "danbooru-12665252.jpg",
+        "source": "https://danbooru.donmai.us/posts/12665252",
+        "artist": "dikei",
+        "download": "https://cdn.donmai.us/sample/14/3a/sample-143a3b8f7fc7c43b4bd9d0ad38232fad.jpg"
+      },
+      "right": {
+        "file": "danbooru-12664890.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664890",
+        "artist": "munna67l9",
+        "download": "https://cdn.donmai.us/sample/2c/cc/sample-2ccc51916aa4704a3a0eb06d807b2b8f.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "danbooru-12665252.jpg",
+        "source": "https://danbooru.donmai.us/posts/12665252",
+        "artist": "dikei",
+        "download": "https://cdn.donmai.us/sample/14/3a/sample-143a3b8f7fc7c43b4bd9d0ad38232fad.jpg"
+      },
+      "right": {
+        "file": "danbooru-12664703.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664703",
+        "artist": "hazukimiki",
+        "download": "https://cdn.donmai.us/sample/6d/b0/sample-6db0ceb90a25322b2b6889e9b928f7f3.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "danbooru-12665252.jpg",
+        "source": "https://danbooru.donmai.us/posts/12665252",
+        "artist": "dikei",
+        "download": "https://cdn.donmai.us/sample/14/3a/sample-143a3b8f7fc7c43b4bd9d0ad38232fad.jpg"
+      },
+      "right": {
+        "file": "danbooru-12661364.jpg",
+        "source": "https://danbooru.donmai.us/posts/12661364",
+        "artist": "gqlk5at62111",
+        "download": "https://cdn.donmai.us/sample/30/d5/sample-30d5e12a65f42607220a99b1468ece81.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "danbooru-12664890.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664890",
+        "artist": "munna67l9",
+        "download": "https://cdn.donmai.us/sample/2c/cc/sample-2ccc51916aa4704a3a0eb06d807b2b8f.jpg"
+      },
+      "right": {
+        "file": "danbooru-12664703.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664703",
+        "artist": "hazukimiki",
+        "download": "https://cdn.donmai.us/sample/6d/b0/sample-6db0ceb90a25322b2b6889e9b928f7f3.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "danbooru-12664890.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664890",
+        "artist": "munna67l9",
+        "download": "https://cdn.donmai.us/sample/2c/cc/sample-2ccc51916aa4704a3a0eb06d807b2b8f.jpg"
+      },
+      "right": {
+        "file": "danbooru-12661364.jpg",
+        "source": "https://danbooru.donmai.us/posts/12661364",
+        "artist": "gqlk5at62111",
+        "download": "https://cdn.donmai.us/sample/30/d5/sample-30d5e12a65f42607220a99b1468ece81.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "danbooru-12664703.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664703",
+        "artist": "hazukimiki",
+        "download": "https://cdn.donmai.us/sample/6d/b0/sample-6db0ceb90a25322b2b6889e9b928f7f3.jpg"
+      },
+      "right": {
+        "file": "danbooru-12661364.jpg",
+        "source": "https://danbooru.donmai.us/posts/12661364",
+        "artist": "gqlk5at62111",
+        "download": "https://cdn.donmai.us/sample/30/d5/sample-30d5e12a65f42607220a99b1468ece81.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "105417916_p0_square1200.jpg",
+        "source": "https://www.pixiv.net/artworks/105417916",
+        "artist": "花本"
+      },
+      "right": {
+        "file": "danbooru-12665252.jpg",
+        "source": "https://danbooru.donmai.us/posts/12665252",
+        "artist": "dikei",
+        "download": "https://cdn.donmai.us/sample/14/3a/sample-143a3b8f7fc7c43b4bd9d0ad38232fad.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "105417916_p0_square1200.jpg",
+        "source": "https://www.pixiv.net/artworks/105417916",
+        "artist": "花本"
+      },
+      "right": {
+        "file": "danbooru-12664890.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664890",
+        "artist": "munna67l9",
+        "download": "https://cdn.donmai.us/sample/2c/cc/sample-2ccc51916aa4704a3a0eb06d807b2b8f.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "105417916_p0_square1200.jpg",
+        "source": "https://www.pixiv.net/artworks/105417916",
+        "artist": "花本"
+      },
+      "right": {
+        "file": "danbooru-12664703.jpg",
+        "source": "https://danbooru.donmai.us/posts/12664703",
+        "artist": "hazukimiki",
+        "download": "https://cdn.donmai.us/sample/6d/b0/sample-6db0ceb90a25322b2b6889e9b928f7f3.jpg"
+      }
+    },
+    {
+      "character": "hatsune_miku",
+      "left": {
+        "file": "105417916_p0_square1200.jpg",
+        "source": "https://www.pixiv.net/artworks/105417916",
+        "artist": "花本"
+      },
+      "right": {
+        "file": "danbooru-12661364.jpg",
+        "source": "https://danbooru.donmai.us/posts/12661364",
+        "artist": "gqlk5at62111",
+        "download": "https://cdn.donmai.us/sample/30/d5/sample-30d5e12a65f42607220a99b1468ece81.jpg"
+      }
+    },
+    {
+      "character": "frieren",
+      "left": {
+        "file": "danbooru-12660376.jpg",
+        "source": "https://danbooru.donmai.us/posts/12660376",
+        "artist": "limanzhi",
+        "download": "https://cdn.donmai.us/sample/3e/7e/sample-3e7e0e866618575f200daa7c7cf38ef7.jpg"
+      },
+      "right": {
+        "file": "danbooru-12658433.jpg",
+        "source": "https://danbooru.donmai.us/posts/12658433",
+        "artist": "fatur_rasid",
+        "download": "https://cdn.donmai.us/sample/fd/b2/sample-fdb20711c4317a1fdafb84a68f31ea00.jpg"
+      }
+    },
+    {
+      "character": "frieren",
+      "left": {
+        "file": "danbooru-12660376.jpg",
+        "source": "https://danbooru.donmai.us/posts/12660376",
+        "artist": "limanzhi",
+        "download": "https://cdn.donmai.us/sample/3e/7e/sample-3e7e0e866618575f200daa7c7cf38ef7.jpg"
+      },
+      "right": {
+        "file": "danbooru-12654734.jpg",
+        "source": "https://danbooru.donmai.us/posts/12654734",
+        "artist": "tokkieee_qian",
+        "download": "https://cdn.donmai.us/sample/8b/b2/sample-8bb24ef7657f9b445feca263853684e6.jpg"
+      }
+    },
+    {
+      "character": "frieren",
+      "left": {
+        "file": "danbooru-12660376.jpg",
+        "source": "https://danbooru.donmai.us/posts/12660376",
+        "artist": "limanzhi",
+        "download": "https://cdn.donmai.us/sample/3e/7e/sample-3e7e0e866618575f200daa7c7cf38ef7.jpg"
+      },
+      "right": {
+        "file": "danbooru-12653181.jpg",
+        "source": "https://danbooru.donmai.us/posts/12653181",
+        "artist": "taemim",
+        "download": "https://cdn.donmai.us/sample/c5/7c/sample-c57c5822c4d900aa9e575b56a632b05d.jpg"
+      }
+    },
+    {
+      "character": "frieren",
+      "left": {
+        "file": "danbooru-12658433.jpg",
+        "source": "https://danbooru.donmai.us/posts/12658433",
+        "artist": "fatur_rasid",
+        "download": "https://cdn.donmai.us/sample/fd/b2/sample-fdb20711c4317a1fdafb84a68f31ea00.jpg"
+      },
+      "right": {
+        "file": "danbooru-12654734.jpg",
+        "source": "https://danbooru.donmai.us/posts/12654734",
+        "artist": "tokkieee_qian",
+        "download": "https://cdn.donmai.us/sample/8b/b2/sample-8bb24ef7657f9b445feca263853684e6.jpg"
+      }
+    },
+    {
+      "character": "frieren",
+      "left": {
+        "file": "danbooru-12658433.jpg",
+        "source": "https://danbooru.donmai.us/posts/12658433",
+        "artist": "fatur_rasid",
+        "download": "https://cdn.donmai.us/sample/fd/b2/sample-fdb20711c4317a1fdafb84a68f31ea00.jpg"
+      },
+      "right": {
+        "file": "danbooru-12653181.jpg",
+        "source": "https://danbooru.donmai.us/posts/12653181",
+        "artist": "taemim",
+        "download": "https://cdn.donmai.us/sample/c5/7c/sample-c57c5822c4d900aa9e575b56a632b05d.jpg"
+      }
+    },
+    {
+      "character": "frieren",
+      "left": {
+        "file": "danbooru-12654734.jpg",
+        "source": "https://danbooru.donmai.us/posts/12654734",
+        "artist": "tokkieee_qian",
+        "download": "https://cdn.donmai.us/sample/8b/b2/sample-8bb24ef7657f9b445feca263853684e6.jpg"
+      },
+      "right": {
+        "file": "danbooru-12653181.jpg",
+        "source": "https://danbooru.donmai.us/posts/12653181",
+        "artist": "taemim",
+        "download": "https://cdn.donmai.us/sample/c5/7c/sample-c57c5822c4d900aa9e575b56a632b05d.jpg"
+      }
+    },
+    {
+      "character": "fern_(sousou_no_frieren)",
+      "left": {
+        "file": "danbooru-12615355.jpg",
+        "source": "https://danbooru.donmai.us/posts/12615355",
+        "artist": "tyrezal",
+        "download": "https://cdn.donmai.us/sample/4c/02/sample-4c02aa4162437a0b92e8bdfd067c0230.jpg"
+      },
+      "right": {
+        "file": "danbooru-12609257.jpg",
+        "source": "https://danbooru.donmai.us/posts/12609257",
+        "artist": "kaho_okashii",
+        "download": "https://cdn.donmai.us/sample/14/55/sample-145553ddb92c0c00649968134bd2afa0.jpg"
+      }
+    },
+    {
+      "character": "fern_(sousou_no_frieren)",
+      "left": {
+        "file": "danbooru-12615355.jpg",
+        "source": "https://danbooru.donmai.us/posts/12615355",
+        "artist": "tyrezal",
+        "download": "https://cdn.donmai.us/sample/4c/02/sample-4c02aa4162437a0b92e8bdfd067c0230.jpg"
+      },
+      "right": {
+        "file": "danbooru-12590957.jpg",
+        "source": "https://danbooru.donmai.us/posts/12590957",
+        "artist": "kaneko_ryou",
+        "download": "https://cdn.donmai.us/sample/ba/82/sample-ba8294298e898e7f5e8bf1c131cf98c3.jpg"
+      }
+    },
+    {
+      "character": "fern_(sousou_no_frieren)",
+      "left": {
+        "file": "danbooru-12615355.jpg",
+        "source": "https://danbooru.donmai.us/posts/12615355",
+        "artist": "tyrezal",
+        "download": "https://cdn.donmai.us/sample/4c/02/sample-4c02aa4162437a0b92e8bdfd067c0230.jpg"
+      },
+      "right": {
+        "file": "danbooru-12587396.jpg",
+        "source": "https://danbooru.donmai.us/posts/12587396",
+        "artist": "hutarikiri2025",
+        "download": "https://cdn.donmai.us/sample/87/83/sample-87835efd74100478dda7473d9e2d3eba.jpg"
+      }
+    },
+    {
+      "character": "fern_(sousou_no_frieren)",
+      "left": {
+        "file": "danbooru-12609257.jpg",
+        "source": "https://danbooru.donmai.us/posts/12609257",
+        "artist": "kaho_okashii",
+        "download": "https://cdn.donmai.us/sample/14/55/sample-145553ddb92c0c00649968134bd2afa0.jpg"
+      },
+      "right": {
+        "file": "danbooru-12590957.jpg",
+        "source": "https://danbooru.donmai.us/posts/12590957",
+        "artist": "kaneko_ryou",
+        "download": "https://cdn.donmai.us/sample/ba/82/sample-ba8294298e898e7f5e8bf1c131cf98c3.jpg"
+      }
+    },
+    {
+      "character": "fern_(sousou_no_frieren)",
+      "left": {
+        "file": "danbooru-12609257.jpg",
+        "source": "https://danbooru.donmai.us/posts/12609257",
+        "artist": "kaho_okashii",
+        "download": "https://cdn.donmai.us/sample/14/55/sample-145553ddb92c0c00649968134bd2afa0.jpg"
+      },
+      "right": {
+        "file": "danbooru-12587396.jpg",
+        "source": "https://danbooru.donmai.us/posts/12587396",
+        "artist": "hutarikiri2025",
+        "download": "https://cdn.donmai.us/sample/87/83/sample-87835efd74100478dda7473d9e2d3eba.jpg"
+      }
+    },
+    {
+      "character": "fern_(sousou_no_frieren)",
+      "left": {
+        "file": "danbooru-12590957.jpg",
+        "source": "https://danbooru.donmai.us/posts/12590957",
+        "artist": "kaneko_ryou",
+        "download": "https://cdn.donmai.us/sample/ba/82/sample-ba8294298e898e7f5e8bf1c131cf98c3.jpg"
+      },
+      "right": {
+        "file": "danbooru-12587396.jpg",
+        "source": "https://danbooru.donmai.us/posts/12587396",
+        "artist": "hutarikiri2025",
+        "download": "https://cdn.donmai.us/sample/87/83/sample-87835efd74100478dda7473d9e2d3eba.jpg"
+      }
+    },
+    {
+      "character": "makise_kurisu",
+      "left": {
+        "file": "danbooru-12638643.png",
+        "source": "https://danbooru.donmai.us/posts/12638643",
+        "artist": "kuuma25_kuma",
+        "download": "https://cdn.donmai.us/original/c7/60/c76047cb8e92e2f9b8c9f107b2665274.png"
+      },
+      "right": {
+        "file": "danbooru-12628585.jpg",
+        "source": "https://danbooru.donmai.us/posts/12628585",
+        "artist": "bastardkuzu",
+        "download": "https://cdn.donmai.us/original/fc/9f/fc9fa08dc7f2cb8460cb9e3779856248.jpg"
+      }
+    },
+    {
+      "character": "makise_kurisu",
+      "left": {
+        "file": "danbooru-12638643.png",
+        "source": "https://danbooru.donmai.us/posts/12638643",
+        "artist": "kuuma25_kuma",
+        "download": "https://cdn.donmai.us/original/c7/60/c76047cb8e92e2f9b8c9f107b2665274.png"
+      },
+      "right": {
+        "file": "danbooru-12611094.jpg",
+        "source": "https://danbooru.donmai.us/posts/12611094",
+        "artist": "utsuzuri_yu",
+        "download": "https://cdn.donmai.us/sample/66/6f/sample-666f13233382065310bf753f92afa49e.jpg"
+      }
+    },
+    {
+      "character": "makise_kurisu",
+      "left": {
+        "file": "danbooru-12638643.png",
+        "source": "https://danbooru.donmai.us/posts/12638643",
+        "artist": "kuuma25_kuma",
+        "download": "https://cdn.donmai.us/original/c7/60/c76047cb8e92e2f9b8c9f107b2665274.png"
+      },
+      "right": {
+        "file": "danbooru-12578740.jpg",
+        "source": "https://danbooru.donmai.us/posts/12578740",
+        "artist": "fukuda_tomonori",
+        "download": "https://cdn.donmai.us/sample/bf/3e/sample-bf3edd433dfa092c377b673885b6ebf5.jpg"
+      }
+    },
+    {
+      "character": "makise_kurisu",
+      "left": {
+        "file": "danbooru-12628585.jpg",
+        "source": "https://danbooru.donmai.us/posts/12628585",
+        "artist": "bastardkuzu",
+        "download": "https://cdn.donmai.us/original/fc/9f/fc9fa08dc7f2cb8460cb9e3779856248.jpg"
+      },
+      "right": {
+        "file": "danbooru-12611094.jpg",
+        "source": "https://danbooru.donmai.us/posts/12611094",
+        "artist": "utsuzuri_yu",
+        "download": "https://cdn.donmai.us/sample/66/6f/sample-666f13233382065310bf753f92afa49e.jpg"
+      }
+    },
+    {
+      "character": "makise_kurisu",
+      "left": {
+        "file": "danbooru-12628585.jpg",
+        "source": "https://danbooru.donmai.us/posts/12628585",
+        "artist": "bastardkuzu",
+        "download": "https://cdn.donmai.us/original/fc/9f/fc9fa08dc7f2cb8460cb9e3779856248.jpg"
+      },
+      "right": {
+        "file": "danbooru-12578740.jpg",
+        "source": "https://danbooru.donmai.us/posts/12578740",
+        "artist": "fukuda_tomonori",
+        "download": "https://cdn.donmai.us/sample/bf/3e/sample-bf3edd433dfa092c377b673885b6ebf5.jpg"
+      }
+    },
+    {
+      "character": "makise_kurisu",
+      "left": {
+        "file": "danbooru-12611094.jpg",
+        "source": "https://danbooru.donmai.us/posts/12611094",
+        "artist": "utsuzuri_yu",
+        "download": "https://cdn.donmai.us/sample/66/6f/sample-666f13233382065310bf753f92afa49e.jpg"
+      },
+      "right": {
+        "file": "danbooru-12578740.jpg",
+        "source": "https://danbooru.donmai.us/posts/12578740",
+        "artist": "fukuda_tomonori",
+        "download": "https://cdn.donmai.us/sample/bf/3e/sample-bf3edd433dfa092c377b673885b6ebf5.jpg"
+      }
+    }
+  ],
+  "reposts": [
+    {
+      "left": {
+        "file": "105417916_p0_square1200.jpg",
+        "source": "https://www.pixiv.net/artworks/105417916",
+        "artist": "花本"
+      },
+      "right": {
+        "file": "danbooru-6075366.jpg",
+        "source": "https://danbooru.donmai.us/posts/6075366",
+        "artist": "hanamoto410",
+        "download": "https://cdn.donmai.us/sample/c6/c8/sample-c6c83e7d00f1a83c94fc8333d35cc1c7.jpg"
+      }
+    }
+  ]
+}
