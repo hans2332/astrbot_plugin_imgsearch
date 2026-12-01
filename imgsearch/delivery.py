@@ -13,7 +13,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain
 from astrbot.api.message_components import Image, Node, Nodes, Plain
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
-from .clients.common import is_media_file_url, separate_media_source, web_url
+from .clients.common import is_image_file_url, is_media_file_url, separate_media_source, web_url
 from .diagnostics import log_stage
 from .engines import EngineResult, SearchHit, is_confirmed
 from .verify import ImageFetcher
@@ -174,8 +174,18 @@ def _match_label(hit: SearchHit) -> str:
     return f"匹配：{level}{basis}"
 
 
+def _missing_image_note(hit: SearchHit | None, fetcher: ImageFetcher | None = None) -> str:
+    if hit is None:
+        return ""
+    if hit.thumbnail or hit.image_url or is_image_file_url(hit.url) or (
+        fetcher is not None and fetcher.has_page_image(hit.url)
+    ):
+        return "图片获取失败"
+    return "引擎未提供展示图"
+
+
 def _engine_block_parts(
-    result: EngineResult, *, image_failed: bool = False
+    result: EngineResult, *, image_note: str = ""
 ) -> tuple[str, str, SearchHit | None]:
     """返回 (首条文案, 其余文案, 首条候选)，便于将图片紧跟第一条链接之后。"""
     name = result.engine.name
@@ -190,8 +200,8 @@ def _engine_block_parts(
     if link_line := _source_label(top):
         head_lines.append(link_line)
     head_lines.extend([f"相似度：{_score_text(top)}", _match_label(top)])
-    if image_failed:
-        head_lines.append("图片获取失败")
+    if image_note:
+        head_lines.append(image_note)
     tail_lines = []
     for hit in rest:
         score = f"（{_score_text(hit)}）" if (hit.verify_score is not None or hit.similarity is not None) else ""
@@ -211,7 +221,8 @@ def result_lines(results: list[EngineResult], *, image_failed: list[bool] | None
     flags = image_failed if image_failed is not None else [False] * len(ordered)
     blocks = []
     for result, failed in zip(ordered, flags):
-        head, tail, _ = _engine_block_parts(result, image_failed=failed)
+        top = next(iter(_top_hits(result)), None) if failed else None
+        head, tail, _ = _engine_block_parts(result, image_note=_missing_image_note(top))
         blocks.append(_join_block(head, tail))
     return [_summary(ordered)] + blocks
 
@@ -238,6 +249,7 @@ async def _resolve_images(
             images[idx] = top.preview_bytes
             continue
         if fetcher is not None:
+            images[idx] = fetcher.cached_thumbnail(top)
             pending[asyncio.create_task(
                 fetcher.fetch_display_image(top, search_id=search_id, engine_id=result.engine.id)
             )] = idx
@@ -246,8 +258,8 @@ async def _resolve_images(
         try:
             done, _ = await asyncio.wait(pending, timeout=10)
             for task in done:
-                if not task.cancelled() and task.exception() is None:
-                    images[pending[task]] = task.result()
+                if not task.cancelled() and task.exception() is None and (image := task.result()):
+                    images[pending[task]] = image
         finally:
             for task in pending:
                 if not task.done():
@@ -266,10 +278,12 @@ async def send_results(
     image_fetcher: ImageFetcher | None = None,
     search_id: str = "",
 ) -> None:
+    if image_fetcher is None and fetch_image is not None:
+        image_fetcher = ImageFetcher(fetch_fn=fetch_image)
     ordered = order_results(results)
     tops = [_engine_block_parts(result)[2] for result in ordered]
     images = await _resolve_images(
-        ordered, tops, fetch_image=fetch_image, image_fetcher=image_fetcher, search_id=search_id,
+        ordered, tops, fetch_image=None, image_fetcher=image_fetcher, search_id=search_id,
     )
     # 下载过的无后缀链接也可能直接返回图片；渲染前按实际响应重新归类。
     if image_fetcher is not None:
@@ -280,8 +294,12 @@ async def send_results(
             ))
             for result in ordered
         ]
-    image_failed = [top is not None and data is None for top, data in zip(tops, images)]
-    parts = [_engine_block_parts(result, image_failed=failed) for result, failed in zip(ordered, image_failed)]
+    # 归类媒体响应可能改变候选的取图字段。
+    tops = [_engine_block_parts(result)[2] for result in ordered]
+    parts = [
+        _engine_block_parts(result, image_note="" if data else _missing_image_note(top, image_fetcher))
+        for result, top, data in zip(ordered, tops, images)
+    ]
     summary = _summary(ordered)
 
     if isinstance(event, AiocqhttpMessageEvent):

@@ -285,8 +285,9 @@ async def search_engines(
     async def run(engine: Engine) -> EngineResult:
         started = monotonic()
         attempts = 1
+        deadline = asyncio.get_running_loop().time() + timeout
         try:
-            async with asyncio.timeout(timeout):
+            async with asyncio.timeout_at(deadline):
                 result = await attempt(engine, effective, attempts)
                 if (
                     result.error is not None
@@ -310,8 +311,34 @@ async def search_engines(
             (monotonic() - started) * 1000, len(result.hits),
         )
         if result.hits and verifier is not None:
-            verified_hits = await verifier.verify_hits(engine.id, result.hits, search_id=search_id)
-            result = EngineResult(engine, tuple(verified_hits))
+            latest = result.hits
+
+            def save_progress(hits: Sequence[SearchHit]) -> None:
+                nonlocal latest
+                latest = tuple(hits)
+
+            verify_started = monotonic()
+            outcome = "ok"
+            try:
+                async with asyncio.timeout_at(deadline):
+                    save_progress(await verifier.verify_hits(
+                        engine.id, result.hits, search_id=search_id, on_progress=save_progress,
+                    ))
+            except TimeoutError:
+                outcome = "timeout"
+                latest = tuple(
+                    hit if hit.verify_status else replace(hit, verify_status="unverifiable")
+                    for hit in latest
+                )
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            finally:
+                logger.info(
+                    "搜图 %s engine=%s stage=verify_complete outcome=%s elapsed_ms=%.0f",
+                    search_id, engine.id, outcome, (monotonic() - verify_started) * 1000,
+                )
+            result = replace(result, hits=latest)
         return result
 
     def _has_confirmed(result: EngineResult) -> bool:

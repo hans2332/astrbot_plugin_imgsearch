@@ -228,14 +228,20 @@ async def reference_embedding(
         log_stage(search_id, "reference_task", started, "finished")
 
 
+async def read_search_image(attachment: Attachment, search_id: str = "") -> SearchImage:
+    return await _load(attachment.candidate, "待搜索图片", search_id, "candidate", attachment.content)
+
+
 async def verified_image(
     attachment: Attachment,
     reference: list[float] | None,
     threshold: float,
     verifier: object | None = None,
     search_id: str = "",
+    *,
+    candidate_image: SearchImage | None = None,
 ) -> SearchImage:
-    image = await _load(attachment.candidate, "待搜索图片", search_id, "candidate", attachment.content)
+    image = candidate_image if candidate_image is not None else await read_search_image(attachment, search_id)
     started = monotonic()
     embed_fn = getattr(verifier, "embed_local_single", None) if verifier is not None else None
     cand_vec = await embed_fn(image.content) if (reference is not None and embed_fn is not None) else None
